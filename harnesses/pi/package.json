@@ -1,6 +1,6 @@
 {
   "name": "@aduverger/pi-madeleine",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Local-first historical context for Pi coding agents.",
   "repository": {
     "type": "git",
