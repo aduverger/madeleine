@@ -1,92 +1,78 @@
-# Plan 14 — harness-tool attribution across repositories
+# Plan 14 — landing and eligibility
 
-Status: proposed, second PR. Depends on Plan 13.
-Design: [design-next.md](design-next.md).
+Status: proposed, second of two PRs. Depends on [Plan 13](plan13.md).
+Design authority: [design-next.md](design-next.md) §5.3 and §5.4.
 
 ## Outcome
 
-Record successful native file operations and explicit session-created commits.
-One Pi session and Episode can involve multiple repositories, with no file watcher,
-shell parser, snapshots, or `/ship` integration.
+Commits recorded by Plan 13 are checked against the local origin default branch
+and, for GitHub, against the merged PR that contains them. When a commit lands,
+its Episode becomes eligible for exactly the landed paths in that repository.
+The read path is unchanged.
 
-Pi already records typed edit/write successes. Reuse that path rather than building
-a competing tracker. This PR simplifies its storage/routing and establishes the
-commit association needed by Plan 15.
-
-## Feasibility gate: session identity at commit time
-
-Before building the association layer, demonstrate with a disposable repository
-that a Git `post-commit` hook launched by Pi's real built-in shell can receive the
-correct session ID and native evidence locator. Verify two concurrent Pi sessions,
-`git -C` in a second repository, and a human terminal without that identity.
-
-Use documented harness environment integration if available. Environment visible
-to an extension's own RPC subprocess is not sufficient. If the real execution path
-cannot carry identity, stop and propose the smallest supported alternative; do not
-invent a reliable association from timing or parse arbitrary shell text.
+```text
+Episode → original commit A, B ──(ancestor of origin default)──────────► landed A, B
+                               ──(GitHub: commit → merged PR → squash S)─► landed S
+```
 
 ## Work
 
-- [ ] Inspect current Pi documentation, supported events, native transcript ordering,
-      and shell execution environment. Pin the supported harness version in tests.
-- [ ] Expose existing Go repository resolution through RPC; normalize native paths
-      once and route reads/mutations by the file, never just `ctx.cwd`.
-- [ ] Permit non-Git workspace startup while retaining binary/schema/Git health checks.
-      Ignore non-Git files without disabling the other repositories.
-- [ ] Persist only successful structured edit/write/patch facts, with stable native
-      event identities for deduplication. Preserve success/failure semantics and
-      partial-success behavior of each supported tool explicitly.
-- [ ] Keep native transcript references and branch/entry boundaries; failed tool
-      attempts may remain evidence but cannot establish changed-file associations.
-- [ ] Resolve repository identity independently of Conversation ownership. Retain
-      actual operation cwd/worktree for normalization; same relative paths in different
-      repositories cannot collide. Do not share scalar worktree state across operations.
-- [ ] Implement the proven commit-time association mechanism: record full actual
-      commit SHA, repository, session, and source position. Do not run a model in a hook.
-- [ ] Install hooks only through explicit setup. Preserve existing hooks and
-      `core.hooksPath`; a conflict must produce guidance, not overwrite user tooling.
-- [ ] Leave human/unidentified commits unassociated; no claim that session binding
-      proves authorship of every staged line.
-- [ ] Feed newly associated commits into fixed Episode requests from Plan 13.
-      Multiple original commits can link to one Episode; multiple repositories
-      remain one conversation model. Preserve original links through later reconciliation.
-- [ ] Route existing read enrichment through repository-qualified exact-path lookup.
-      Partition deduplication by repository/path, not Capture identity.
-- [ ] Adapt Episode/evidence retrieval and status to multi-repository associations;
-      show repository labels and preserve explicit repository validation.
+- [ ] Core operation `reconcile repository`: bounded batch of unlanded commits,
+      least recently checked first; apply design §5.3 rules; one transaction per
+      landed commit that sets the landed SHA and inserts `episode_files`.
+      Idempotent and safe under concurrent invocations.
+- [ ] Git helpers: resolve `refs/remotes/origin/HEAD`, ancestry check, origin URL
+      → GitHub `owner/repo` (HTTPS and SSH forms; anything else = not GitHub).
+- [ ] GitHub lookup through `gh api repos/{owner}/{repo}/commits/{sha}/pulls`
+      as an argument-array child process with timeout and bounded output.
+      Accept only: merged, base = default branch, `merge_commit_sha` present
+      locally and an ancestor of the default branch. No token storage.
+- [ ] Squash/rebase landings: intersect the original commit's paths with the
+      landed commit's changed paths before inserting `episode_files`.
+- [ ] Pi adapter: trigger reconciliation in the background at `session_start`
+      and on first discovery of a repository; never await it in a tool path.
+- [ ] `context.for_paths`: route by the read file's repository; confirm the query
+      needs no change and still uses the `(repository_id, path)` index.
+- [ ] `madeleine_episode` / `madeleine_transcript`: authorize by commit or file
+      row in the caller's repository; label paths by repository in L2 output.
+- [ ] `status`: show unlanded vs landed counts and why lookups are skipped
+      (no `origin/HEAD`, no `gh`, not GitHub).
+- [ ] Replace `design.md` with the implemented design and remove
+      `design-next.md`; update READMEs.
 
-## Scope limits
+## Fixture
 
-Only Pi ships in this sequence. Claude Code, Codex, Cursor, Gemini CLI, and OpenCode
-have documented hook/plugin surfaces, but their tool names, success payloads,
-subagent identity, and transcript formats require separate adapters and validation.
-Do not build a speculative adapter framework or assume all hooks mean success.
-
-Shell mutations, manual edits, custom tools without an adapter, and missed hooks
-remain coverage gaps. File reads through shell commands do not automatically receive
-context. No new search or context lookup tool is included.
+`Emidat/emidat-api#4932`, squash `a94f0376135b3de6b7f62cfe1bbd302878109d20`,
+original commits include `c6f56c5c58ead7ec85cdcf509d45c6a9e82f4b2c` and
+`b633b548a0ebdec9426e5ab46e043f6a69b12b84`. Use it only as the recorded API
+shape: tests use a local synthetic repository and a fake `gh` on `PATH`.
+No live organization access or private code in CI.
 
 ## Validation
 
-- [ ] Real Pi built-in-shell → Git hook → SQLite association, including `git -C`.
-- [ ] Two sessions committing in separate worktrees do not share identity.
-- [ ] Human terminal commit has no invented session association.
-- [ ] Hook failure does not prevent a commit; repeated hook delivery is idempotent.
-- [ ] Non-Git parent with repositories A/B: interleaved reads/writes and commits
-      produce one Conversation and repository-qualified paths/commit associations.
-- [ ] Identical path names, nested repositories, symlinks, new files, Unicode/spaces,
-      and explicit paths outside cwd retain existing path-safety rules.
-- [ ] Failed tools, shell changes, and replayed tool events do not create false paths.
-- [ ] Crash/reload and branch changes preserve source selection and avoid duplicates.
-- [ ] Standard Go/Pi/package checks and affected integration/race tests pass.
+- [ ] Direct landing (fast-forward and merge commit) without `gh`.
+- [ ] Squash landing; two Episodes landing through one squash commit.
+- [ ] File changed then reverted inside the PR is not indexed.
+- [ ] Unmerged PR, PR into a non-default base, merge SHA not fetched yet,
+      several PRs returned for one commit: only a verified one lands; others stay
+      unlanded and are retried.
+- [ ] Missing `gh`, auth failure, timeout, non-GitHub remote, missing
+      `origin/HEAD`: fail open, retried later, visible in `status`.
+- [ ] Episode spanning A and B: landing in A exposes no B paths.
+- [ ] Commit lands before its summary is published: context appears once published.
+- [ ] Unlanded and unassigned commits never appear in read context.
+- [ ] Concurrent reconciliation creates no duplicate rows.
+- [ ] Read path test asserts no Git-history, `gh`, or model invocation; query
+      plan check on a realistic fixture.
+- [ ] Full vertical slice: Bash commit → Episode → fake squash → reconcile →
+      read shows L1 → L2 and Transcript retrievable.
+- [ ] `make check`, Pi `npm run check`, `make pack-check`, Go race tests,
+      `git diff --check`.
 
-## Decision ledger — least-confident first
+Manual, reported separately: live `gh` lookup against a real merged PR;
+authenticated Pi smoke test; Linux/macOS CI.
 
-1. Explicit Git-hook environment identity is a proposal pending a real Pi test.
-   I would ask which fallback is acceptable if the harness cannot supply it.
-2. Hook setup is opt-in and per repository; no global hook takeover. I would ask
-   whether automatic setup in newly accessed repositories is ever desired.
-3. Missing human/shell attribution is accepted rather than repaired heuristically.
-   I would ask which concrete missed workflow should be supported next.
-4. Pi first, with shared core records but no universal plugin abstraction. Other
-   harnesses should follow only with actual consumer requirements.
+## Out of scope
+
+Release branches, non-GitHub squash detection, revoking eligibility after
+default-branch rewrites, rename following, Git hooks to trigger reconciliation.

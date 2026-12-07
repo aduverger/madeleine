@@ -4,9 +4,9 @@ Status: shipped Pi MVP design; redesign proposed
 Repository: `github.com/aduverger/madeleine`  
 License: Apache-2.0
 
-> **Next design:** [Session Episodes backed by landed commits](design-next.md).
+> **Next design:** [Commit-anchored Episodes](design-next.md).
 > It removes repository ownership from Conversations/Episodes and replaces the
-> Capture lifecycle. Plans [13](plan13.md), [14](plan14.md), and [15](plan15.md)
+> Capture lifecycle. Plans [13](plan13.md) and [14](plan14.md)
 > describe the implementation sequence. The remainder of this file documents the
 > existing MVP, not the target redesign.
 

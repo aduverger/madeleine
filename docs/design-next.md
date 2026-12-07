@@ -1,242 +1,284 @@
-# Madeleine — session Episodes backed by landed commits
+# Madeleine — commit-anchored Episodes
 
-Status: proposed redesign; not implemented. Supersedes the previous multi-Capture
-workspace proposal. `design.md` remains the description of the shipped MVP until
-this redesign is implemented.
+Status: proposed redesign; NOT implemented. `design.md` describes the shipped MVP
+and stays authoritative for current behavior until Plans 13 and 14 land.
+This document is self-contained: an implementer needs this file, the two plans,
+and the code.
 
-## Purpose
+Supersedes two earlier proposals (per-repository Capture workspaces; a three-PR
+design based on tool-event attribution, Git hooks, and origin history scanning).
 
-When an agent reads a file, show concise explanations of previous agent work whose
-commits have landed in the relevant origin history. Do not automatically surface
-sessions merely because they touched the file.
+## 1. Problem
 
-Use successful harness tool events as practical file attribution. Use commit
-inclusion as the practical signal that work landed. Do not attempt to prove that
-every intermediate edit survived, reconstruct line authorship, or re-summarize
-Episodes because commits were squashed.
+Agents read code without knowing why it is the way it is. The reasoning existed in
+the agent conversation that produced the change, and is lost when that session ends.
 
-## Model
+The shipped MVP recovers it: it records a session as a *Capture*, summarizes it
+into an *Episode* (short L1, longer L2, stored Transcript), indexes the files the
+session edited, and injects matching L1s when a later agent reads one of those files.
 
-```text
-Conversation (harness + native session ID)
-  └── Episodes (bounded pieces of that conversation)
-        ├── L1 / L2 and source evidence references
-        ├── files: (repository ID, relative path)
-        └── commits: (repository ID, original commit SHA)
-                           └── optional PR → landed squash SHA
-```
+Real use exposed four problems:
 
-- Conversations, Episodes, and their conversation evidence do NOT belong to one
-  repository. One session can modify files and commit in several repositories.
-- Repository identity belongs to file and commit associations. The same relative
-  filename in two repositories is two distinct lookup keys.
-- One Episode may have several original commits. One squash commit may correspond
-  to several Episodes. Preserve original commit links when adding squash links.
-- No persisted Workspace object and no per-repository Capture lifecycle.
-- Git identifies repositories and commits; harnesses identify sessions and tool calls.
-- Worktree paths describe where an operation occurred, not Conversation identity.
+1. **Wrong ownership.** Conversations, Captures, and Episodes belong to exactly one
+   repository (the session cwd). Real sessions edit and commit in several
+   repositories, and can start in a non-Git parent directory, which disables Madeleine.
+2. **Fragile lifecycle.** A Capture is open for the whole session and must be
+   sealed at shutdown, rolled over manually, and split around `/tree` navigation,
+   with recovery for each interrupted step. The real database shows the result:
+   of 11 Captures, 1 became an Episode, 6 were abandoned, 3 remained open.
+3. **No relation to what shipped.** Context is injected for any file a session
+   edited, including work that was reverted, never committed, or never merged.
+4. **Attribution gaps.** Only successful `edit`/`write` tool calls are indexed.
+   Changes made through Bash, formatters, and generators are invisible.
 
-## Three independent responsibilities
+## 2. Intent
 
-### 1. Record useful session evidence
+> When an agent reads a file, show it concise explanations from the conversations
+> that produced commits which changed that file and have landed on the default branch.
 
-Use the harness's existing transcript as the source of conversation history. Persist
-small references and successful structured mutation facts, not another live copy of
-all tool output or filesystem state.
+Priorities, in order:
 
-For a mutation record retain harness/session, tool-call or native entry identity,
-operation, repository, normalized path, worktree location as needed, and source
-position. Replayed events are idempotent. Read events trigger retrieval and need
-not be stored as historical activity.
+1. **Never show wrong context.** A missing explanation is acceptable; an
+   explanation attached to the wrong code, or to work that never landed, is not.
+   When a fact cannot be established, record nothing. Never infer from timing
+   alone, path overlap, or message similarity.
+2. **Simplicity.** No daemon, Git hooks, filesystem watcher, shell parsing,
+   history scanning, line-level attribution, or new model-facing tool.
+3. **Read path stays trivial.** One indexed SQLite query. No Git history walk,
+   network call, or model call when a file is read.
+4. **Local-first.** Nothing leaves the machine except the existing summary call
+   to the user's authenticated model and GitHub API lookups of commit SHAs.
+5. **Preserve released data.** IDs, summaries, and Transcripts survive migration.
 
-Support native structured edit/write/patch tools. Check actual success, not merely
-that a pre-tool event fired. File operations inside Bash, generators, formatters,
-manual changes, and unknown custom tools can be missed. That is an explicit scope
-limit, not a reason to add shell parsing or filesystem reconciliation.
+## 3. Key insight
 
-A non-Git cwd must not disable the session. Resolve repositories from accessed
-files through existing Go repository discovery. Do not recursively scan a workspace.
-Non-Git files do not participate in the Git-backed history index.
+Git already knows, exactly, which paths a commit changed and whether a commit is
+in a branch. The only fact Madeleine must supply is
+**which conversation segment produced which commit**. Everything else is derived:
 
-### 2. Create an Episode once
+| Question | Source of truth |
+|---|---|
+| Which conversation produced this commit? | Madeleine observes commits appearing during the session's own Bash tool calls |
+| Which files does an Episode explain? | `git diff-tree` of its commits — not tool events |
+| Did the work land? | `git merge-base --is-ancestor`, or GitHub commit → PR → merge commit |
+| Why was the change made? | The conversation segment before the commit (L1/L2/Transcript) |
 
-Replace the open/seal/finalize/abandon Capture workflow with idempotent Episode
-creation from a bounded native transcript selection, observed paths, and associated
-commits. The source selection is branch-aware; it must never summarize unrelated
-Pi tree branches as a linear conversation.
+Consequences:
 
-Proposed initial boundary: each newly observed session-associated commit creates
-an opportunity to summarize the unsummarized evidence on its source branch;
-several commits observed together may belong to one Episode. A manual flush may
-use the same path. This avoids relying on shutdown and does not require one
-Episode per tool call, repository, or prompt. Boundary policy requires confirmation
-before PR 1 implementation; the user has not prescribed an exact cadence.
+- Tool-event path tracking is no longer the file index. Bash, formatter, and
+  generator changes are covered because they are in the commit.
+- No Git hook and no session identity in the process environment are needed. The
+  harness adapter sees `HEAD` before and after its own tool call.
+- Landing is a forward lookup from a small set of known commits, not a scan of
+  origin history. No cursors, PR-number parsing, or ref-rewrite revalidation.
+- Sessions that never commit produce no Episode and cost no model call.
 
-L1/L2 generation uses the harness's authenticated model. Keep existing L1 size,
-output validation, context budgeting, sanitization, and untrusted-evidence treatment.
-Read native evidence on demand. Store the exact sanitized summary input with the
-completed Episode for auditability; do not continuously mirror raw transcripts.
-If native evidence is missing before generation, leave the item visibly unresolved,
-not fabricated. Old persisted Transcript evidence must remain readable after migration.
-
-A small pending Episode request with fixed source selection is sufficient for
-model failures. Retry sequentially on later compatible harness startups, independent
-of cwd; no daemon, leases, general-purpose job framework, or new retry command.
-Do not synchronously summarize in a Git hook. Episode content does not change when
-landing eligibility changes.
-
-### 3. Detect landing and update links
-
-At an agent-created commit, record the actual SHA and originating session identity.
-The minimal candidate mechanism is a Git `post-commit` hook receiving explicit
-session identity through the committing process environment. It records metadata
-only and must never prevent Git work.
-
-This mechanism MUST be verified against real Pi shell execution first: session
-identity available to an extension or its own subprocess is not proof it reaches
-the built-in shell's Git hooks. Use the actual committing worktree, not Pi cwd.
-Do not guess a session from a recent timestamp or an open session in the repository.
-Commits made later outside an identified harness remain unassociated for this first
-version. Association means session context, not exclusive authorship of every line.
-
-Reconciliation uses locally available origin tracking refs; it does not silently
-fetch, pull, push, or modify the checkout. Proposed first reference is
-`refs/remotes/origin/HEAD` and its target. The qualifying-ref policy is not yet
-confirmed; do not silently assume every origin feature branch means landed.
-
-For a newly encountered commit:
-
-1. If its SHA already has Episode associations, mark those associations landed.
-2. Otherwise, if its message identifies a PR and the remote is GitHub, fetch the PR
-   metadata and original commits through authenticated `gh api`.
-3. Verify repository, merged state, and exact `merge_commit_sha` match.
-4. Match the returned original SHAs to recorded Episode associations.
-5. Add links to the squash commit. Keep original SHAs as provenance.
-
-Do not regenerate an Episode from the squash diff. Do not compare patches, trace
-line survival, or attempt to remove every abandoned intermediate idea from a summary.
-A PR can contain discarded edits; the accepted first-approach signal is that the
-associated work's commits were included in the merged PR.
-
-Concrete verified example: `Emidat/emidat-api` PR #4932 exposes six original commits
-via `GET /repos/Emidat/emidat-api/pulls/4932/commits`, and its `merge_commit_sha` is
-`a94f0376135b3de6b7f62cfe1bbd302878109d20`. This provides a usable squash bridge,
-not a universal guarantee for every host or rewritten branch history.
-
-## Read-time retrieval stays simple
-
-Reuse `episode_files` and `context.for_paths`. Extend file keys to include repository
-identity directly, since the Episode no longer has one owning repository.
+## 4. Model
 
 ```text
-(repository, path) → existing Episode IDs
-                          + qualifying landed association in that repository
+Conversation (harness, native session ID)             — no repository
+  └── Episode (one settled agent run that produced commits)
+        ├── L1, L2, Transcript (stored once, immutable)
+        ├── commits: (repository, original SHA) → changed paths
+        │                └── landed SHA once landed (same SHA, or squash/rebase SHA)
+        └── episode_files: (repository, path)   — written ONLY when a commit lands
 ```
 
-For the first version, an Episode is eligible for a file when it has observed that
-file and a landed associated commit in the same repository that changes that path.
-Compute/store commit changed-path facts once during reconciliation. This is an
-exact-path gate, not hunk matching or proof every sentence survived. In particular,
-a commit landing in repository A must not make repository B's paths eligible.
+- A Conversation and an Episode can span repositories. Repository identity lives
+  only on commit and file rows. Never create per-repository Episode copies.
+- A commit belongs to at most one Episode. An Episode can have many commits.
+  Several Episodes can land through the same squash commit.
+- The *Capture* concept and its state machine are removed. Legacy rows remain
+  readable.
 
-Read-time work is repository resolution plus an indexed SQLite query, at most five
-newest eligible L1s, and existing per-session deduplication. No Git history walk,
-GitHub request, or model call during a read. Preserve chronological ordering by
-qualifying landing commit date with a stable tie-breaker, not API fetch time.
+## 5. Design
 
-Full L2/evidence may describe several repositories. A repository-scoped lookup
-checks the Episode has an eligible association in that repository, then returns
-its complete explanation with explicit repository labels. This is local historical
-context, not repository-level confidentiality isolation. Do not invent global
-ID-only retrieval as a workaround for multi-repository ownership.
+### 5.1 Observing commits (Pi adapter)
 
-## Reconciliation triggers and incremental work
+A *known worktree* is the Git worktree containing the session cwd (if any) or any
+path passed to a `read`/`edit`/`write` tool in this session. Resolve through the
+existing Go repository discovery; cache per session. Never scan directories.
 
-- Session startup reconciles already known repositories without blocking tools.
-- First discovery of another repository schedules its reconciliation outside the
-  read's critical path. The first read can miss newly eligible history.
-- An optional installed Git `post-merge` hook can trigger metadata reconciliation
-  after merge-based pulls, including fast-forwards. Git has no universal post-pull
-  hook; startup remains the fallback for rebase pulls and missed hooks.
-- Persist a processed tip per repository/ref; scan only newly reachable commits
-  on normal fast-forwards. A changed/non-fast-forward ref requires membership
-  revalidation outside the read path, not a permanent sticky landed boolean.
-- Persist unresolved PR lookups for retry. An offline API failure must not be lost
-  merely because the Git scan cursor advanced.
-- Reconciliation is idempotent, including concurrent startup/hook invocations.
-- If Episode generation finishes after its commits were reconciled, derive
-  eligibility from existing commit mappings without rescanning history.
+For every agent `bash` tool call:
 
-## Storage and boundaries
+1. `tool_call`: record start time and `HEAD` of each known worktree.
+2. `tool_result` (success **or** error — `git commit && false` still commits):
+   read `HEAD` again. For each worktree whose `HEAD` changed, the observed
+   commits are those that are
+   - reachable from the new `HEAD` and not from the old `HEAD`,
+   - have a committer timestamp ≥ call start (excludes pulled, checked-out, and
+     merged-in history), and
+   - at most 50 (otherwise record nothing for that call).
+3. Record each `(conversation, repository, SHA, changed paths, native entry ID)`
+   idempotently in SQLite. Changed paths come from `git diff-tree` against the
+   first parent, repository-relative, using existing path-safety rules.
 
-Keep Go, `database/sql`, `modernc.org/sqlite`, WAL, short transactions, busy timeout,
-and the existing one-shot versioned RPC boundary. No alternate database or daemon.
+Pi runs sibling tool calls concurrently; overlapping windows in one session
+observe the same commits and the insert is idempotent. A commit already recorded
+for another Conversation is not reassigned (first writer wins).
 
-Logical relations (implementation names may reuse existing tables):
+Not observed, by design: commits from the user's `!` commands, other terminals,
+IDEs, or a worktree the session never touched through a path tool. They get no
+Episode. Do not add timing-based attribution to cover them.
 
-- Conversations keyed by `(harness, external session ID)`.
-- Native evidence references and idempotent structured mutation events.
-- Episodes and fixed pending summary requests.
-- Episode files keyed by `(episode ID, repository ID, path)`.
-- Original Episode commit associations keyed by repository and full Git object ID.
-- Original-to-landed commit links, with optional host/PR provenance.
-- Commit changed paths and reconciliation progress/unresolved PR lookups.
+### 5.2 Creating an Episode
 
-Do not add ULIDs for commits, embeddings, FTS, a generic provenance graph, or a
-separate tracking backend interface. Git object IDs identify commits within their
-repository; existing generated IDs remain appropriate for Episodes/Conversations.
+At `agent_settled` (Pi will not continue automatically), if the Conversation has
+observed commits not yet assigned to an Episode:
 
-## Migration and rollout
+1. Select evidence: entries on the current session branch after the latest
+   previous Episode boundary that is an ancestor of the current leaf (else from
+   the session start), up to the current leaf. Never mix tree branches.
+2. Build the semantic Transcript with the existing builder and sanitizer.
+3. In one transaction: store the Transcript, create the Episode request (pending
+   summary), assign the unassigned commits to it, store the boundary entry ID.
+   The request ID derives from `(conversation, boundary entry ID)` so repeats are no-ops.
+4. Generate L1/L2 in the background with the existing summary pipeline and publish.
 
-The MVP is released and contains real data. No destructive reset.
+Because the Transcript is stored at step 3, a failed or interrupted summary can
+be retried by **any** later session in any cwd without the native session file.
+Retry stays as today: oldest first, one attempt per runtime, fail-open.
 
-- Preserve old Episode IDs, summaries, and persisted Transcripts.
-- Fold repository-scoped Conversations sharing the same harness/session identity
-  into one Conversation while retaining all associations and evidence.
-- Move repository identity onto file/commit relationships.
-- Old Episodes without commit associations become unverified, not automatically
-  landed. Keep them inspectable explicitly; do not inject them as landed history.
-- Translate unfinished state where source boundaries/evidence are usable; otherwise
-  retain a visible legacy unresolved record. Never discard it silently.
-- Keep a narrowly scoped migration reader for released Pi state; write the new state
-  afterward. Do not continue the old runtime state machine indefinitely.
-- Land the PRs in order, but do not claim the redesigned product complete or publish
-  an intermediate release that silently changes provenance guarantees.
+No Episode at shutdown, on `/tree`, on reload, or for runs without commits.
+An aborted run that produced commits still creates its Episode on settle. If the
+process dies before settle, the next settle or `session_start` of that same
+session picks up the unassigned commits (the native file is then available).
 
-## Non-goals
+`/madeleine capture` is removed: without a commit there is nothing to anchor to.
 
-Delta/cloud synchronization; `/ship` dependency; filesystem watching; shell parsing;
-line/hunk attribution; universal rewrite recovery; automatic human-commit attribution;
-new search/context tools; new adapters for every harness in this sequence.
+### 5.3 Landing
 
-## Decisions requiring confirmation before implementation
+Runs in the background at `session_start` and when a repository first becomes
+known in a session. Never blocks a tool, never fetches, pulls, or changes a checkout.
 
-1. Episode cadence: commit-driven bounded requests as proposed, versus another
-   explicit session boundary. This is product behavior, not just an implementation detail.
-2. Qualifying history: origin default branch as proposed, versus another upstream
-   policy. This controls what counts as landed.
-3. Hook installation: opt-in per repository, preserve/chains existing hooks and
-   `core.hooksPath`; never overwrite them. Confirm distribution policy before setup.
+For each unlanded commit of that repository (bounded batch, least recently
+checked first), with `D` = the local `refs/remotes/origin/HEAD` target:
 
-## Decision ledger — least-confident first
+1. If the SHA is an ancestor of `D` → landed, landed SHA = original SHA.
+2. Else if the remote is GitHub and `gh` works:
+   `gh api repos/{owner}/{repo}/commits/{sha}/pulls`. Accept a PR only if it is
+   merged, its base is the default branch, and its `merge_commit_sha` is an
+   ancestor of local `D`. Landed SHA = that merge commit.
+   Verified live: both sampled original commits of `Emidat/emidat-api#4932`
+   return PR 4932 with `merge_commit_sha a94f0376135b3de6b7f62cfe1bbd302878109d20`.
+3. Otherwise leave it unlanded and update its last-checked time. Missing `gh`,
+   auth, network, non-GitHub host, missing `origin/HEAD`, or a merge commit not
+   yet fetched all mean "try again later", silently.
 
-1. Proposed commit-driven Episode boundaries remove shutdown/tree choreography;
-   exact cadence was unspecified. I would ask which user-visible unit an Episode represents.
-2. Proposed origin default-branch eligibility avoids abandoned pushed feature
-   branches. I would ask whether release branches and current HEAD membership matter.
-3. Proposed explicit environment-to-Git-hook binding remains a feasibility gate,
-   not an established capability. I would ask which commit execution routes must work first.
-4. Proposed exact-path intersection with landed commit files prevents unrelated
-   files in an Episode from becoming eligible. I would ask whether coarser whole-Episode
-   landing is acceptable; no edit-survival analysis is proposed.
-5. Proposed on-demand native evidence plus stored final summary input removes live
-   transcript duplication while preserving auditability. I would ask about native
-   transcript retention and old raw-evidence UX.
-6. GitHub is the first squash provider, using `gh` authentication. Other hosts keep
-   direct-SHA eligibility but no guessed squash mapping. I would ask which host follows.
+On landing, in one transaction: store the landed SHA and insert
+`episode_files (episode, repository, path)` for the commit's changed paths.
+For case 2, keep only paths also changed by the landed commit
+(`git diff-tree` on it), which drops files changed and then reverted inside the PR.
 
-## Implementation plans
+If the Episode summary is still pending when its commit lands, the rows are
+inserted anyway; lookup already requires a published Episode.
 
-1. [Plan 13: simplify Capture lifecycle and session ownership](plan13.md)
-2. [Plan 14: harness-tool attribution and commit association](plan14.md)
-3. [Plan 15: landing eligibility and PR squash reconciliation](plan15.md)
+Landing is sticky. No summary is regenerated, no patch is compared.
+
+### 5.4 Reading
+
+Unchanged in shape: `context.for_paths` resolves the repository of the read path
+and queries `episode_files` by `(repository, path)` joined to published Episodes;
+newest five L1s; existing per-session deduplication. Eligibility is entirely
+expressed by the existence of `episode_files` rows, so there is one predicate.
+
+The read is routed by the **file's** repository, not `ctx.cwd`. A session whose
+cwd is not a Git repository stays enabled. Non-Git files are ignored.
+
+`madeleine_episode` / `madeleine_transcript` keep their repository-scoped contract:
+allowed when the Episode has a commit or file row in the caller's repository.
+L2 output labels paths by repository.
+
+### 5.5 Storage
+
+Keep Go, `database/sql`, `modernc.org/sqlite`, WAL, foreign keys,
+`_txlock=immediate`, 5000 ms busy timeout, four connections, short transactions,
+and the one-shot versioned JSON RPC. Logical target (names may follow existing code):
+
+- `conversations`: unique `(harness, external_id)`; no repository.
+- `episodes`: conversation, transcript, summary status, L1/L2, boundary entry ID;
+  no repository; legacy `source_capture_id` nullable.
+- `transcripts` / `transcript_entries`: unchanged content; no required Capture or repository.
+- `episode_commits`: `(repository_id, sha)` primary key, conversation, nullable
+  episode, native entry ID, observed time, nullable landed SHA, last-checked time.
+- `commit_paths`: `(repository_id, sha, path)`.
+- `episode_files`: unchanged; now written only by landing.
+- `captures`, `capture_paths`: legacy, read-only.
+
+### 5.6 Migration
+
+- Coalesce Conversations sharing `(harness, external_id)` across repositories;
+  repoint children.
+- Existing published Episodes keep their `episode_files` rows and stay eligible
+  (grandfathered: they predate commit anchoring; there is one in the real database).
+- Legacy `pending_summary` Captures already have a stored Transcript: convert to
+  pending Episode requests and let retry finish them. Their paths are published
+  as grandfathered `episode_files`.
+- Legacy `open` Captures are marked abandoned with a distinct legacy reason;
+  their rows are kept. They are not summarized.
+- Released Pi extension state (`state.ts`) is read once for restoration, then
+  replaced by the new minimal state.
+
+### 5.7 Removed
+
+Capture open/seal/finalize/abandon transitions and their RPC methods; shutdown
+sealing; `/tree` source/fallback/destination Captures; `/madeleine capture` and
+`/madeleine abandon`; `tool_result` mutation recording into `capture_paths`;
+same-session-only recovery.
+
+## 6. Accepted limitations
+
+- Work committed outside the session's own Bash tool calls is not captured.
+- Two sessions running Bash in the same worktree at the same moment: the first
+  to record a commit owns it. Use separate worktrees for concurrent agents.
+- A commit amended/rebased *inside* a later observed Bash call is observed as a
+  new commit (fine). One rewritten outside the session before push is never
+  matched and never lands.
+- Only the origin default branch counts as landed. Release branches, stacked PRs
+  merged into non-default branches, and non-GitHub squash merges are not detected
+  (non-GitHub fast-forward and merge-commit landings are, via ancestry).
+- Landing is noticed at the next session start after the user fetched.
+- A later force-push of the default branch does not revoke eligibility.
+- An L1 may mention ideas abandoned during the conversation. It is not rewritten.
+- Paths are exact; renames after landing are not followed.
+
+## 7. Non-goals
+
+Git hooks or Trace2; Git Notes; line/hunk attribution; cloud sync; `/ship`
+coupling; other harness adapters; new search or context tools; a generic
+provenance graph or job framework.
+
+Prior art reviewed and deliberately not adopted: Git AI (Trace2 daemon,
+snapshots, per-line notes migrated across rewrites — solves a stronger problem),
+Delta (cloud edit DAG). Borrowed from Git AI: fail closed, never use timestamps
+or messages *alone* as ownership proof, treat commit SHAs as the only stable anchor.
+
+## 8. Decision ledger — least confident first
+
+Decisions taken without explicit user confirmation.
+
+1. **Commit observation by `HEAD` window around Bash calls** instead of Git
+   hooks. The committer-time filter narrows an already bounded range; it is not
+   used alone. Would ask: do concurrent sessions ever share one worktree?
+2. **Commits from `!` and external terminals are unassociated.** Would ask
+   whether "agent edits, human commits" is a workflow that must be covered; the
+   cheap extension is treating `user_bash` like agent Bash.
+3. **One Episode per settled run with commits; none otherwise.** Would ask
+   whether valuable non-committing sessions (design discussions) should be kept.
+4. **Legacy open Captures are abandoned, not summarized.** Would ask whether the
+   three real open Captures matter.
+5. **Existing Episodes stay eligible without commit provenance.**
+6. **Default branch only; sticky landing.** Would ask about release branches.
+7. **Transcript stored at Episode creation** (duplicates that segment of the
+   native transcript) in exchange for session-independent retries and immutability.
+8. **Squash path filter** by the landed commit's changed paths: one extra Git
+   call per landing to avoid indexing reverted files.
+9. **`/madeleine capture` and `abandon` removed** rather than redefined.
+
+## 9. Implementation plans
+
+1. [Plan 13: session-scoped, commit-anchored Episodes](plan13.md)
+2. [Plan 14: landing and eligibility](plan14.md)
+
+Do not publish a release between them: after Plan 13 new Episodes exist but are
+not yet eligible for injection.
