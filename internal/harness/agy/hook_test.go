@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,15 +134,15 @@ func TestHookSummarizingEnvShortCircuits(t *testing.T) {
 	home := t.TempDir()
 	pluginData := t.TempDir()
 	spawnCalled := false
+	t.Setenv("MADELEINE_SUMMARIZING", "1")
 
 	resp := invokeHookJSON(t, HookPayload{
 		HookEventName:  "SessionStart",
 		ConversationID: "agy-conv-recursive",
 		CWD:            home,
 	}, HookOptions{
-		Home:        home,
-		PluginData:  pluginData,
-		Summarizing: true,
+		Home:       home,
+		PluginData: pluginData,
 		SpawnDetached: func(...string) {
 			spawnCalled = true
 		},
@@ -151,7 +152,121 @@ func TestHookSummarizingEnvShortCircuits(t *testing.T) {
 		t.Fatalf("response = %s, want {}", resp)
 	}
 	if spawnCalled {
-		t.Fatal("expected no background spawns when Summarizing is true")
+		t.Fatal("expected no background spawns when MADELEINE_SUMMARIZING=1")
+	}
+}
+
+func TestHookConcurrentReadsInjectCombinedContextAndHydrateResume(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	pluginData := t.TempDir()
+	repo := initTestGitRepo(t)
+
+	file1 := filepath.Join(repo, "alpha.go")
+	file2 := filepath.Join(repo, "beta.go")
+	writeTestFile(t, file1, "package main\n")
+	sha1 := gitCommitAll(t, repo, "add alpha")
+	writeTestFile(t, file2, "package main\n")
+	sha2 := gitCommitAll(t, repo, "add beta")
+
+	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
+	if err != nil {
+		t.Fatalf("open service: %v", err)
+	}
+	ep1, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+		ConversationKey: madeleine.ConversationKey{Harness: madeleine.HarnessAGY, ExternalID: "prior-conv"},
+		BoundaryCursor:  "step:5",
+		StartedAt:       time.Now().UTC().Add(-2 * time.Minute),
+		EndedAt:         time.Now().UTC().Add(-time.Minute),
+		Entries:         []madeleine.TranscriptEntry{{Kind: madeleine.TranscriptEntryUser, Text: "Add alpha"}},
+		Files:           []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: file1}},
+		Commits:         []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha1}},
+	})
+	if err != nil {
+		t.Fatalf("create ep1: %v", err)
+	}
+	ep2, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+		ConversationKey: madeleine.ConversationKey{Harness: madeleine.HarnessAGY, ExternalID: "prior-conv"},
+		BoundaryCursor:  "step:12",
+		StartedAt:       time.Now().UTC().Add(-time.Minute),
+		EndedAt:         time.Now().UTC(),
+		Entries:         []madeleine.TranscriptEntry{{Kind: madeleine.TranscriptEntryUser, Text: "Add beta"}},
+		Files:           []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: file2}},
+		Commits:         []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha2}},
+	})
+	if err != nil {
+		t.Fatalf("create ep2: %v", err)
+	}
+	if _, err := service.PublishEpisodeSummary(ctx, madeleine.PublishEpisodeRequest{
+		EpisodeID: ep1.Episode.ID, L1: "Alpha rationale.", L2: "Alpha brief.",
+	}); err != nil {
+		t.Fatalf("publish ep1: %v", err)
+	}
+	if _, err := service.PublishEpisodeSummary(ctx, madeleine.PublishEpisodeRequest{
+		EpisodeID: ep2.Episode.ID, L1: "Beta rationale.", L2: "Beta brief.",
+	}); err != nil {
+		t.Fatalf("publish ep2: %v", err)
+	}
+	_ = service.Close()
+
+	opts := HookOptions{
+		Home:          home,
+		PluginData:    pluginData,
+		SpawnDetached: func(...string) {},
+	}
+
+	// Fire parallel read_file hooks for two different Episodes in the same conversation.
+	var wg sync.WaitGroup
+	for _, target := range []string{file1, file2} {
+		wg.Add(1)
+		go func(p string) {
+			defer wg.Done()
+			invokeHookJSON(t, HookPayload{
+				HookEventName:  "PostToolUse",
+				ConversationID: "agy-parallel-reader",
+				CWD:            repo,
+				ToolCall: &HookToolCall{
+					Name: "read_file",
+					Args: map[string]json.RawMessage{"Path": mustJSON(t, p)},
+				},
+			}, opts)
+		}(target)
+	}
+	wg.Wait()
+
+	postInv := invokeHookJSON(t, HookPayload{
+		HookEventName:  "PostInvocation",
+		ConversationID: "agy-parallel-reader",
+		CWD:            repo,
+	}, opts)
+	if !strings.Contains(postInv, "Alpha rationale.") || !strings.Contains(postInv, "Beta rationale.") {
+		t.Fatalf("expected both parallel reads in combined PostInvocation injection, got:\n%s", postInv)
+	}
+	if !strings.Contains(postInv, "path: alpha.go") || !strings.Contains(postInv, "path: beta.go") {
+		t.Fatalf("expected multi-path grouping headers, got:\n%s", postInv)
+	}
+
+	// Resuming "prior-conv" with fresh PLUGIN_DATA must hydrate LastStepIndex=12 from SQLite boundaries.
+	freshPluginData := t.TempDir()
+	invokeHookJSON(t, HookPayload{
+		HookEventName:  "SessionStart",
+		ConversationID: "prior-conv",
+		CWD:            repo,
+	}, HookOptions{
+		Home:          home,
+		PluginData:    freshPluginData,
+		SpawnDetached: func(...string) {},
+	})
+	rawState, err := os.ReadFile(filepath.Join(freshPluginData, "prior-conv.json"))
+	if err != nil {
+		t.Fatalf("read hydrated state: %v", err)
+	}
+	var hydrated ConversationState
+	if err := json.Unmarshal(rawState, &hydrated); err != nil {
+		t.Fatalf("decode hydrated state: %v", err)
+	}
+	if hydrated.LastStepIndex != 12 {
+		t.Fatalf("hydrated LastStepIndex = %d, want 12", hydrated.LastStepIndex)
 	}
 }
 
