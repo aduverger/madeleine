@@ -1,16 +1,13 @@
-import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-import { fitRawTranscriptPage, renderTranscriptView } from "./render.ts";
+import { fitTranscriptPage, renderTranscriptView } from "./render.ts";
 import { AdapterError, type TranscriptView } from "./rpc.ts";
 
 interface TranscriptClient {
   getTranscript(
-    repositoryRoot: string,
-    transcriptID: string,
-    view: "compact" | "raw",
-    offset?: number,
+    episodeID: string,
+    options?: { query?: string; offset?: number },
     signal?: AbortSignal,
   ): Promise<TranscriptView>;
 }
@@ -23,36 +20,32 @@ export function registerTranscriptTool(
   pi.registerTool({
     name: "madeleine_transcript",
     label: "Madeleine Transcript",
-    description: "Retrieve compact or paged raw evidence for one Madeleine Episode Transcript.",
+    description:
+      "Read or FTS5-search the verbatim sanitized Transcript of a Madeleine Episode. Pass query to retrieve matching turns with +/-1 neighbor context, or offset to page sequentially.",
     parameters: Type.Object(
       {
-        transcript_id: Type.String({ description: "Transcript ID shown by madeleine_episode" }),
-        view: Type.Optional(StringEnum(["compact", "raw"] as const, { default: "compact" })),
-        offset: Type.Optional(Type.Integer({ minimum: 0 })),
+        episode_id: Type.String({ description: "Episode ID shown in <madeleine-context> or madeleine_episode" }),
+        query: Type.Optional(Type.String({ description: "Optional FTS5 search query within the Episode transcript" })),
+        offset: Type.Optional(Type.Integer({ minimum: 0, description: "Optional starting entry position for paging" })),
       },
       { additionalProperties: false },
     ),
-    async execute(_toolCallID, params, signal, _onUpdate, ctx) {
+    async execute(_toolCallID, params, signal) {
       if (!isEnabled()) throw new Error("Madeleine is unavailable for this session.");
-      const view = params.view ?? "compact";
-      if (view === "compact" && params.offset !== undefined) {
-        throw new Error("A raw offset can only be used with the raw Transcript view.");
-      }
       try {
         const transcript = await client.getTranscript(
-          ctx.cwd,
-          params.transcript_id,
-          view,
-          params.offset,
+          params.episode_id,
+          { query: params.query, offset: params.offset },
           signal,
         );
-        const visiblePage = fitRawTranscriptPage(transcript, params.offset ?? 0);
+        const visiblePage = fitTranscriptPage(transcript);
         return {
           content: [{ type: "text" as const, text: renderTranscriptView(visiblePage) }],
           details: {
-            transcript_id: visiblePage.transcript_id,
-            view: visiblePage.view,
+            episode_id: visiblePage.episode_id,
+            query: visiblePage.query,
             next_offset: visiblePage.next_offset,
+            total_count: visiblePage.total_count,
           },
         };
       } catch (error) {
@@ -63,11 +56,8 @@ export function registerTranscriptTool(
 }
 
 function toolErrorMessage(error: unknown): string {
-  if (
-    error instanceof AdapterError &&
-    ["not_found", "not_git_repository", "outside_repository"].includes(error.code ?? "")
-  ) {
-    return "Transcript is not available in the current repository.";
+  if (error instanceof AdapterError && error.code === "not_found") {
+    return "Episode transcript was not found.";
   }
   return "Madeleine could not retrieve that Transcript.";
 }

@@ -6,7 +6,7 @@ import (
 	"io"
 )
 
-const ProtocolVersion = 1
+const ProtocolVersion = 2
 
 type requestEnvelope struct {
 	ProtocolVersion *int             `json:"protocol_version"`
@@ -24,8 +24,6 @@ type responseError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
-
-type emptyResult struct{}
 
 func decodeRequest(input io.Reader) (json.RawMessage, *boundaryError) {
 	payload, err := io.ReadAll(input)

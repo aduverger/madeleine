@@ -4,131 +4,583 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
-	"strings"
+	"time"
 )
 
-const episodePathInsertBatchSize = 300
+func (tx *Tx) FindEpisodeByBoundary(ctx context.Context, conversationID, boundaryCursor string) (EpisodeRecord, bool, error) {
+	return loadEpisodeByQuery(ctx, tx.tx, `
+		SELECT e.id, e.conversation_id, e.harness, c.external_id, e.boundary_cursor,
+		       e.compaction_epoch, e.summary_status, e.l1, e.l2,
+		       e.started_at, e.ended_at, e.created_at, e.published_at
+		FROM episodes e
+		JOIN conversations c ON c.id = e.conversation_id
+		WHERE e.conversation_id = ? AND e.boundary_cursor = ?`,
+		conversationID, boundaryCursor,
+	)
+}
 
-const episodeSelect = `
-	SELECT e.id, e.source_capture_id, e.repository_id, e.conversation_id,
-		conversation.external_id, e.harness, e.l1, e.l2, e.transcript_id,
-		e.started_at, e.ended_at, e.created_at
-	FROM episodes e
-	JOIN conversations conversation ON conversation.id = e.conversation_id`
+func (db *DB) GetEpisodeDetail(ctx context.Context, episodeID string) (EpisodeRecord, bool, error) {
+	return loadEpisodeByQuery(ctx, db.db, `
+		SELECT e.id, e.conversation_id, e.harness, c.external_id, e.boundary_cursor,
+		       e.compaction_epoch, e.summary_status, e.l1, e.l2,
+		       e.started_at, e.ended_at, e.created_at, e.published_at
+		FROM episodes e
+		JOIN conversations c ON c.id = e.conversation_id
+		WHERE e.id = ?`,
+		episodeID,
+	)
+}
 
-func (tx *Tx) InsertEpisode(ctx context.Context, episode EpisodeRecord) error {
+func (tx *Tx) GetEpisodeByID(ctx context.Context, episodeID string) (EpisodeRecord, bool, error) {
+	return loadEpisodeByQuery(ctx, tx.tx, `
+		SELECT e.id, e.conversation_id, e.harness, c.external_id, e.boundary_cursor,
+		       e.compaction_epoch, e.summary_status, e.l1, e.l2,
+		       e.started_at, e.ended_at, e.created_at, e.published_at
+		FROM episodes e
+		JOIN conversations c ON c.id = e.conversation_id
+		WHERE e.id = ?`,
+		episodeID,
+	)
+}
+
+func (tx *Tx) InsertEpisode(ctx context.Context, record EpisodeRecord) error {
 	_, err := tx.tx.ExecContext(ctx, `
 		INSERT INTO episodes(
-			id, source_capture_id, conversation_id, repository_id, transcript_id,
-			harness, started_at, ended_at, l1, l2, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		episode.ID, episode.CaptureID, episode.ConversationID, episode.RepositoryID,
-		episode.TranscriptID, episode.Harness, timestamp(episode.StartedAt),
-		timestamp(episode.EndedAt), episode.L1, episode.L2, timestamp(episode.CreatedAt))
+			id, conversation_id, harness, boundary_cursor, compaction_epoch,
+			summary_status, l1, l2, started_at, ended_at, created_at, published_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		record.ID, record.ConversationID, record.Harness, record.BoundaryCursor,
+		record.CompactionEpoch, record.SummaryStatus, nullableString(record.L1),
+		nullableString(record.L2), timestamp(record.StartedAt), timestamp(record.EndedAt),
+		timestamp(record.CreatedAt), nullableTimestamp(record.PublishedAt),
+	)
 	return err
 }
 
-func (tx *Tx) InsertEpisodePaths(ctx context.Context, episodeID, repositoryID string, paths []string) error {
-	for start := 0; start < len(paths); start += episodePathInsertBatchSize {
-		batch := paths[start:min(start+episodePathInsertBatchSize, len(paths))]
-		placeholders := make([]string, len(batch))
-		arguments := make([]any, 0, len(batch)*3)
-		for index, path := range batch {
-			placeholders[index] = "(?, ?, ?)"
-			arguments = append(arguments, episodeID, repositoryID, path)
+func (tx *Tx) InsertEpisodeEntries(ctx context.Context, episodeID string, entries []EpisodeEntryRecord) error {
+	for _, entry := range entries {
+		metaJSON := entry.MetaJSON
+		if metaJSON == "" {
+			metaJSON = "{}"
 		}
 		if _, err := tx.tx.ExecContext(ctx, `
-			INSERT INTO episode_files(episode_id, repository_id, path) VALUES `+
-			strings.Join(placeholders, ", "), arguments...); err != nil {
+			INSERT INTO episode_entries(episode_id, position, kind, text, meta_json)
+			VALUES (?, ?, ?, ?, ?)`,
+			episodeID, entry.Position, entry.Kind, entry.Text, metaJSON,
+		); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (tx *Tx) GetEpisode(ctx context.Context, repositoryID, episodeID string) (EpisodeRecord, bool, error) {
-	return loadEpisode(ctx, tx.tx, repositoryID, episodeID)
+func (tx *Tx) InsertEpisodeFiles(ctx context.Context, files []EpisodeFileRecord) error {
+	for _, file := range files {
+		landed := 0
+		if file.Landed {
+			landed = 1
+		}
+		if _, err := tx.tx.ExecContext(ctx, `
+			INSERT INTO episode_files(episode_id, repository_id, path, base_sha, landed)
+			VALUES (?, ?, ?, ?, ?)`,
+			file.EpisodeID, file.RepositoryID, file.Path, file.BaseSHA, landed,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (db *DB) GetEpisode(ctx context.Context, repositoryID, episodeID string) (EpisodeRecord, bool, error) {
-	return loadEpisode(ctx, db.db, repositoryID, episodeID)
+func (tx *Tx) InsertEpisodeCommits(ctx context.Context, commits []EpisodeCommitRecord) error {
+	for _, commit := range commits {
+		if _, err := tx.tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO episode_commits(
+				repository_id, episode_id, original_sha, current_sha, patch_id,
+				author_email, author_date, subject, branch, landed_sha, last_checked_at, observed_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			commit.RepositoryID, commit.EpisodeID, commit.OriginalSHA, commit.CurrentSHA,
+			commit.PatchID, commit.AuthorEmail, commit.AuthorDate, commit.Subject,
+			commit.Branch, nullableString(commit.LandedSHA),
+			nullableTimestamp(commit.LastCheckedAt), timestamp(commit.ObservedAt),
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-type episodeQuerier interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-	QueryRowContext(context.Context, string, ...any) *sql.Row
+type UncommittedEpisodeRecord struct {
+	ID        string
+	StartedAt time.Time
 }
 
-func loadEpisode(
+func (db *DB) ListConversationBoundaries(ctx context.Context, harness, externalID string) ([]string, error) {
+	rows, err := db.db.QueryContext(ctx, `
+		SELECT e.boundary_cursor
+		FROM episodes e
+		JOIN conversations c ON c.id = e.conversation_id
+		WHERE c.harness = ? AND c.external_id = ?
+		ORDER BY e.created_at ASC, e.id ASC`,
+		harness, externalID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var cursors []string
+	for rows.Next() {
+		var cursor string
+		if err := rows.Scan(&cursor); err != nil {
+			return nil, err
+		}
+		cursors = append(cursors, cursor)
+	}
+	return cursors, rows.Err()
+}
+
+func (tx *Tx) FindUncommittedEpisodesForPaths(
 	ctx context.Context,
-	querier episodeQuerier,
-	repositoryID, episodeID string,
-) (EpisodeRecord, bool, error) {
-	episode, err := scanEpisode(querier.QueryRowContext(ctx,
-		episodeSelect+" WHERE e.repository_id = ? AND e.id = ?", repositoryID, episodeID,
-	))
+	conversationID, repositoryID string,
+	paths []string,
+) ([]UncommittedEpisodeRecord, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(paths)+3)
+	args = append(args, conversationID, repositoryID, repositoryID)
+	for _, path := range paths {
+		args = append(args, path)
+	}
+	//nolint:gosec // placeholders are static question marks
+	query := `
+		SELECT DISTINCT f.episode_id, e.started_at
+		FROM episode_files f
+		JOIN episodes e ON e.id = f.episode_id
+		WHERE e.conversation_id = ?
+		  AND f.repository_id = ?
+		  AND f.landed = 0
+		  AND NOT EXISTS (
+			SELECT 1 FROM episode_commits c
+			WHERE c.episode_id = f.episode_id AND c.repository_id = ?
+		  )
+		  AND f.path IN (` + placeholders(len(paths)) + `)
+		ORDER BY f.episode_id ASC`
+	rows, err := tx.tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var episodes []UncommittedEpisodeRecord
+	for rows.Next() {
+		var (
+			rec       UncommittedEpisodeRecord
+			startedAt string
+		)
+		if err := rows.Scan(&rec.ID, &startedAt); err != nil {
+			return nil, err
+		}
+		var parseErr error
+		rec.StartedAt, parseErr = parseTimestamp(startedAt)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		episodes = append(episodes, rec)
+	}
+	return episodes, rows.Err()
+}
+
+const listUnlandedCommitsForRepoQuery = `
+	SELECT id, repository_id, episode_id, original_sha, current_sha, patch_id,
+	       author_email, author_date, subject, branch, landed_sha, last_checked_at, observed_at
+	FROM episode_commits
+	WHERE repository_id = ? AND landed_sha IS NULL
+	ORDER BY observed_at ASC, id ASC`
+
+func (db *DB) ListUnlandedCommitsForRepo(ctx context.Context, repositoryID string) ([]EpisodeCommitRecord, error) {
+	return queryEpisodeCommits(ctx, db.db, listUnlandedCommitsForRepoQuery, repositoryID)
+}
+
+func (tx *Tx) ListUnlandedCommitsForRepo(ctx context.Context, repositoryID string) ([]EpisodeCommitRecord, error) {
+	return queryEpisodeCommits(ctx, tx.tx, listUnlandedCommitsForRepoQuery, repositoryID)
+}
+
+func (db *DB) ListUnlandedCommitsBatch(ctx context.Context, repositoryID string, limit int) ([]EpisodeCommitRecord, error) {
+	return queryEpisodeCommits(ctx, db.db, `
+		SELECT id, repository_id, episode_id, original_sha, current_sha, patch_id,
+		       author_email, author_date, subject, branch, landed_sha, last_checked_at, observed_at
+		FROM episode_commits
+		WHERE repository_id = ? AND landed_sha IS NULL
+		ORDER BY last_checked_at IS NOT NULL ASC, last_checked_at ASC, observed_at ASC, id ASC
+		LIMIT ?`,
+		repositoryID, limit,
+	)
+}
+
+func (tx *Tx) UpdateCommitCurrentSHA(ctx context.Context, commitID int64, newSHA, newPatchID, newBranch string) error {
+	_, err := tx.tx.ExecContext(ctx, `
+		UPDATE episode_commits
+		SET current_sha = ?,
+		    patch_id = CASE WHEN ? != '' THEN ? ELSE patch_id END,
+		    branch = CASE WHEN ? != '' THEN ? ELSE branch END
+		WHERE id = ?`,
+		newSHA, newPatchID, newPatchID, newBranch, newBranch, commitID,
+	)
+	return err
+}
+
+func (tx *Tx) MarkCommitChecked(ctx context.Context, commitID int64, checkedAt time.Time) error {
+	_, err := tx.tx.ExecContext(ctx,
+		"UPDATE episode_commits SET last_checked_at = ? WHERE id = ?",
+		timestamp(checkedAt), commitID,
+	)
+	return err
+}
+
+func (tx *Tx) MarkCommitLanded(
+	ctx context.Context,
+	commitID int64,
+	episodeID, repositoryID, landedSHA string,
+	changedPaths []string,
+	checkedAt time.Time,
+) error {
+	if _, err := tx.tx.ExecContext(ctx, `
+		UPDATE episode_commits
+		SET landed_sha = ?, last_checked_at = ?
+		WHERE id = ?`,
+		landedSHA, timestamp(checkedAt), commitID,
+	); err != nil {
+		return err
+	}
+	if len(changedPaths) == 0 {
+		return nil
+	}
+	args := make([]any, 0, len(changedPaths)+2)
+	args = append(args, episodeID, repositoryID)
+	for _, path := range changedPaths {
+		args = append(args, path)
+	}
+	//nolint:gosec // placeholders are static question marks
+	query := `
+		UPDATE episode_files
+		SET landed = 1
+		WHERE episode_id = ? AND repository_id = ? AND path IN (` + placeholders(len(changedPaths)) + `)`
+	_, err := tx.tx.ExecContext(ctx, query, args...)
+	return err
+}
+
+func (tx *Tx) PublishEpisodeSummary(
+	ctx context.Context,
+	episodeID, l1, l2 string,
+	publishedAt time.Time,
+) (bool, error) {
+	result, err := tx.tx.ExecContext(ctx, `
+		UPDATE episodes
+		SET l1 = ?, l2 = ?, summary_status = 'published', published_at = ?
+		WHERE id = ? AND summary_status = 'pending'`,
+		l1, l2, timestamp(publishedAt), episodeID,
+	)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected == 1, nil
+}
+
+func (db *DB) ListPendingEpisodes(ctx context.Context, limit int) ([]PendingEpisodeRecord, error) {
+	rows, err := db.db.QueryContext(ctx, `
+		SELECT e.id, e.conversation_id, e.harness, c.external_id, e.boundary_cursor,
+		       e.compaction_epoch, e.summary_status, e.l1, e.l2,
+		       e.started_at, e.ended_at, e.created_at, e.published_at
+		FROM episodes e
+		JOIN conversations c ON c.id = e.conversation_id
+		WHERE e.summary_status = 'pending'
+		ORDER BY e.created_at ASC, e.id ASC
+		LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var episodes []EpisodeRecord
+	for rows.Next() {
+		record, err := scanEpisodeRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		episodes = append(episodes, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(episodes) == 0 {
+		return []PendingEpisodeRecord{}, nil
+	}
+
+	episodeIDs := make([]string, len(episodes))
+	for i, ep := range episodes {
+		episodeIDs[i] = ep.ID
+	}
+
+	filesByEpisode, err := loadEpisodeFilesBatch(ctx, db.db, episodeIDs)
+	if err != nil {
+		return nil, err
+	}
+	commitsByEpisode, err := loadEpisodeCommitsBatch(ctx, db.db, episodeIDs)
+	if err != nil {
+		return nil, err
+	}
+	entriesByEpisode, err := loadEpisodeEntriesBatch(ctx, db.db, episodeIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	pending := make([]PendingEpisodeRecord, len(episodes))
+	for i, ep := range episodes {
+		ep.Files = filesByEpisode[ep.ID]
+		ep.Commits = commitsByEpisode[ep.ID]
+		entries := entriesByEpisode[ep.ID]
+		ep.EntryCount = len(entries)
+		pending[i] = PendingEpisodeRecord{
+			Episode: ep,
+			Entries: entries,
+		}
+	}
+	return pending, nil
+}
+
+func (db *DB) StatusSummary(ctx context.Context) (StatusSummaryRecord, error) {
+	var summary StatusSummaryRecord
+	err := db.db.QueryRowContext(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM repositories),
+			(SELECT COUNT(*) FROM conversations),
+			(SELECT COUNT(*) FROM episodes WHERE summary_status = 'published'),
+			(SELECT COUNT(*) FROM episodes WHERE summary_status = 'pending'),
+			(SELECT COUNT(*) FROM episode_commits WHERE landed_sha IS NOT NULL),
+			(SELECT COUNT(*) FROM episode_commits WHERE landed_sha IS NULL)`,
+	).Scan(
+		&summary.Repositories,
+		&summary.Conversations,
+		&summary.PublishedEpisodes,
+		&summary.PendingEpisodes,
+		&summary.LandedCommits,
+		&summary.UnlandedCommits,
+	)
+	return summary, err
+}
+
+func loadEpisodeByQuery(ctx context.Context, q querier, query string, args ...any) (EpisodeRecord, bool, error) {
+	record, found, err := scanSingleEpisode(q.QueryRowContext(ctx, query, args...))
+	if err != nil || !found {
+		return EpisodeRecord{}, found, err
+	}
+
+	files, err := loadEpisodeFilesBatch(ctx, q, []string{record.ID})
+	if err != nil {
+		return EpisodeRecord{}, false, err
+	}
+	commits, err := loadEpisodeCommitsBatch(ctx, q, []string{record.ID})
+	if err != nil {
+		return EpisodeRecord{}, false, err
+	}
+	if err := q.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM episode_entries WHERE episode_id = ?",
+		record.ID,
+	).Scan(&record.EntryCount); err != nil {
+		return EpisodeRecord{}, false, err
+	}
+	record.Files = files[record.ID]
+	record.Commits = commits[record.ID]
+	return record, true, nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanSingleEpisode(row *sql.Row) (EpisodeRecord, bool, error) {
+	record, err := scanEpisodeRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return EpisodeRecord{}, false, nil
 	}
 	if err != nil {
 		return EpisodeRecord{}, false, err
 	}
-	episode.Paths, err = loadEpisodePaths(ctx, querier, repositoryID, episodeID)
-	if err != nil {
-		return EpisodeRecord{}, false, err
-	}
-	return episode, true, nil
+	return record, true, nil
 }
 
-func loadEpisodePaths(
-	ctx context.Context,
-	querier episodeQuerier,
-	repositoryID, episodeID string,
-) ([]string, error) {
-	rows, err := querier.QueryContext(ctx, `
-		SELECT path FROM episode_files
-		WHERE repository_id = ? AND episode_id = ? ORDER BY path`,
-		repositoryID, episodeID)
+func scanEpisodeRow(scanner rowScanner) (EpisodeRecord, error) {
+	var (
+		record          EpisodeRecord
+		l1              sql.NullString
+		l2              sql.NullString
+		startedAtText   string
+		endedAtText     string
+		createdAtText   string
+		publishedAtText sql.NullString
+	)
+	if err := scanner.Scan(
+		&record.ID, &record.ConversationID, &record.Harness, &record.ExternalID,
+		&record.BoundaryCursor, &record.CompactionEpoch, &record.SummaryStatus,
+		&l1, &l2, &startedAtText, &endedAtText, &createdAtText, &publishedAtText,
+	); err != nil {
+		return EpisodeRecord{}, err
+	}
+	record.L1 = optionalString(l1)
+	record.L2 = optionalString(l2)
+
+	var err error
+	record.StartedAt, err = parseTimestamp(startedAtText)
+	if err != nil {
+		return EpisodeRecord{}, err
+	}
+	record.EndedAt, err = parseTimestamp(endedAtText)
+	if err != nil {
+		return EpisodeRecord{}, err
+	}
+	record.CreatedAt, err = parseTimestamp(createdAtText)
+	if err != nil {
+		return EpisodeRecord{}, err
+	}
+	record.PublishedAt, err = parseOptionalTimestamp(publishedAtText)
+	if err != nil {
+		return EpisodeRecord{}, err
+	}
+	return record, nil
+}
+
+func loadEpisodeFilesBatch(ctx context.Context, q querier, episodeIDs []string) (map[string][]EpisodeFileRecord, error) {
+	result := make(map[string][]EpisodeFileRecord, len(episodeIDs))
+	if len(episodeIDs) == 0 {
+		return result, nil
+	}
+	args := make([]any, len(episodeIDs))
+	for i, id := range episodeIDs {
+		args[i] = id
+	}
+	query := `
+		SELECT episode_id, repository_id, path, base_sha, landed
+		FROM episode_files
+		WHERE episode_id IN (` + placeholders(len(episodeIDs)) + `)
+		ORDER BY repository_id ASC, path ASC`
+	rows, err := q.QueryContext(ctx, query, args...) //nolint:gosec // placeholders are static question marks
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	paths := make([]string, 0)
 	for rows.Next() {
-		var path string
-		if err := rows.Scan(&path); err != nil {
+		var (
+			file   EpisodeFileRecord
+			landed int
+		)
+		if err := rows.Scan(&file.EpisodeID, &file.RepositoryID, &file.Path, &file.BaseSHA, &landed); err != nil {
 			return nil, err
 		}
-		paths = append(paths, path)
+		file.Landed = landed == 1
+		result[file.EpisodeID] = append(result[file.EpisodeID], file)
 	}
-	return paths, rows.Err()
+	return result, rows.Err()
 }
 
-func scanEpisode(source scanner) (EpisodeRecord, error) {
-	var episode EpisodeRecord
-	var startedAt, endedAt, createdAt string
-	if err := source.Scan(
-		&episode.ID, &episode.CaptureID, &episode.RepositoryID, &episode.ConversationID,
-		&episode.ExternalID, &episode.Harness, &episode.L1, &episode.L2,
-		&episode.TranscriptID, &startedAt, &endedAt, &createdAt,
-	); err != nil {
-		return EpisodeRecord{}, err
+func loadEpisodeCommitsBatch(ctx context.Context, q querier, episodeIDs []string) (map[string][]EpisodeCommitRecord, error) {
+	result := make(map[string][]EpisodeCommitRecord, len(episodeIDs))
+	if len(episodeIDs) == 0 {
+		return result, nil
 	}
+	args := make([]any, len(episodeIDs))
+	for i, id := range episodeIDs {
+		args[i] = id
+	}
+	query := `
+		SELECT id, repository_id, episode_id, original_sha, current_sha, patch_id,
+		       author_email, author_date, subject, branch, landed_sha, last_checked_at, observed_at
+		FROM episode_commits
+		WHERE episode_id IN (` + placeholders(len(episodeIDs)) + `)
+		ORDER BY observed_at ASC, id ASC`
+	commits, err := queryEpisodeCommits(ctx, q, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	for _, commit := range commits {
+		result[commit.EpisodeID] = append(result[commit.EpisodeID], commit)
+	}
+	return result, nil
+}
 
-	var err error
-	episode.StartedAt, err = parseTimestamp(startedAt)
-	if err != nil {
-		return EpisodeRecord{}, fmt.Errorf("parse Episode start time: %w", err)
+func loadEpisodeEntriesBatch(ctx context.Context, q querier, episodeIDs []string) (map[string][]EpisodeEntryRecord, error) {
+	result := make(map[string][]EpisodeEntryRecord, len(episodeIDs))
+	if len(episodeIDs) == 0 {
+		return result, nil
 	}
-	episode.EndedAt, err = parseTimestamp(endedAt)
-	if err != nil {
-		return EpisodeRecord{}, fmt.Errorf("parse Episode end time: %w", err)
+	args := make([]any, len(episodeIDs))
+	for i, id := range episodeIDs {
+		args[i] = id
 	}
-	episode.CreatedAt, err = parseTimestamp(createdAt)
+	query := `
+		SELECT episode_id, position, kind, text, meta_json
+		FROM episode_entries
+		WHERE episode_id IN (` + placeholders(len(episodeIDs)) + `)
+		ORDER BY episode_id ASC, position ASC`
+	rows, err := q.QueryContext(ctx, query, args...) //nolint:gosec // placeholders are static question marks
 	if err != nil {
-		return EpisodeRecord{}, fmt.Errorf("parse Episode creation time: %w", err)
+		return nil, err
 	}
-	return episode, nil
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			episodeID string
+			entry     EpisodeEntryRecord
+		)
+		if err := rows.Scan(&episodeID, &entry.Position, &entry.Kind, &entry.Text, &entry.MetaJSON); err != nil {
+			return nil, err
+		}
+		result[episodeID] = append(result[episodeID], entry)
+	}
+	return result, rows.Err()
+}
+
+func queryEpisodeCommits(ctx context.Context, q querier, query string, args ...any) ([]EpisodeCommitRecord, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var commits []EpisodeCommitRecord
+	for rows.Next() {
+		var (
+			commit        EpisodeCommitRecord
+			landedSHA     sql.NullString
+			lastCheckedAt sql.NullString
+			observedAt    string
+		)
+		if err := rows.Scan(
+			&commit.ID, &commit.RepositoryID, &commit.EpisodeID, &commit.OriginalSHA,
+			&commit.CurrentSHA, &commit.PatchID, &commit.AuthorEmail, &commit.AuthorDate,
+			&commit.Subject, &commit.Branch, &landedSHA, &lastCheckedAt, &observedAt,
+		); err != nil {
+			return nil, err
+		}
+		commit.LandedSHA = optionalString(landedSHA)
+		var parseErr error
+		commit.LastCheckedAt, parseErr = parseOptionalTimestamp(lastCheckedAt)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		commit.ObservedAt, parseErr = parseTimestamp(observedAt)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		commits = append(commits, commit)
+	}
+	return commits, rows.Err()
 }

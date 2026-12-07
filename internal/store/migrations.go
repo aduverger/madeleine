@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -28,6 +29,12 @@ func migrate(ctx context.Context, db *sql.DB, source fs.FS) error {
 		return fmt.Errorf("load store migrations: %w", err)
 	}
 	latestVersion := migrations[len(migrations)-1].version
+
+	if upToDate, err := migrationsAlreadyApplied(ctx, db, migrations, latestVersion); err != nil {
+		return err
+	} else if upToDate {
+		return nil
+	}
 
 	for _, migration := range migrations {
 		err := withImmediateTransaction(ctx, db, func(transaction *sql.Tx) error {
@@ -65,6 +72,46 @@ func migrate(ctx context.Context, db *sql.DB, source fs.FS) error {
 		}
 	}
 	return nil
+}
+
+func migrationsAlreadyApplied(ctx context.Context, db *sql.DB, migrations []migration, latestVersion int) (bool, error) {
+	var exists int
+	err := db.QueryRowContext(ctx,
+		"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+	).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	rows, err := db.QueryContext(ctx, "SELECT version FROM schema_migrations")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+
+	applied := make(map[int]bool, len(migrations))
+	for rows.Next() {
+		var version int
+		if err := rows.Scan(&version); err != nil {
+			return false, err
+		}
+		if version > latestVersion {
+			return false, fmt.Errorf("database schema version %d is newer than binary version %d", version, latestVersion)
+		}
+		applied[version] = true
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, m := range migrations {
+		if !applied[m.version] {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func loadMigrations(source fs.FS) ([]migration, error) {
@@ -138,7 +185,7 @@ func withImmediateTransaction(ctx context.Context, db *sql.DB, operation func(*s
 	}
 	if err := operation(transaction); err != nil {
 		if rollbackErr := transaction.Rollback(); rollbackErr != nil {
-			return fmt.Errorf("%w; rollback: %v", err, rollbackErr)
+			return fmt.Errorf("%w; rollback: %w", err, rollbackErr)
 		}
 		return err
 	}

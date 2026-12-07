@@ -13,7 +13,7 @@ import (
 
 func TestDoctorInsideAndOutsideGit(t *testing.T) {
 	repository := initializeCLIRepository(t, filepath.Join(t.TempDir(), "doctor repository"))
-	build := BuildInfo{Version: "0.1.0", Commit: "abc123"}
+	build := BuildInfo{Version: "0.2.0", Commit: "abc123"}
 
 	t.Run("human inside Git", func(t *testing.T) {
 		var output, diagnostics bytes.Buffer
@@ -26,10 +26,10 @@ func TestDoctorInsideAndOutsideGit(t *testing.T) {
 			t.Fatalf("stderr = %q, want empty", diagnostics.String())
 		}
 		for _, check := range []string{
-			"binary_version: ok - 0.1.0 (abc123)",
+			"binary_version: ok - 0.2.0 (abc123)",
 			"data_directory: ok - accessible",
 			"application: ok - initialized",
-			"schema_version: ok - version 3",
+			"schema_version: ok - version 1",
 			"git_executable: ok - git version",
 			"repository: ok - resolved",
 		} {
@@ -39,11 +39,11 @@ func TestDoctorInsideAndOutsideGit(t *testing.T) {
 		}
 	})
 
-	t.Run("JSON outside Git", func(t *testing.T) {
+	t.Run("JSON outside Git succeeds in workspace mode", func(t *testing.T) {
 		var output, diagnostics bytes.Buffer
 		status := executeDoctor(context.Background(), t.TempDir(), true, &output, &diagnostics,
 			t.TempDir(), build)
-		if status != exitOperationFailure {
+		if status != exitSuccess {
 			t.Fatalf("status = %d, stdout = %q, stderr = %q", status, output.String(), diagnostics.String())
 		}
 		if diagnostics.Len() != 0 {
@@ -64,8 +64,8 @@ func TestDoctorInsideAndOutsideGit(t *testing.T) {
 		if !checks["application"].OK || !checks["schema_version"].OK {
 			t.Fatalf("database checks did not run: %#v", response.Result.Checks)
 		}
-		if checks["repository"].OK || checks["repository"].Detail != "path is not inside a Git repository" {
-			t.Fatalf("repository check = %#v", checks["repository"])
+		if !checks["repository"].OK || !strings.Contains(checks["repository"].Detail, "workspace mode") {
+			t.Fatalf("repository check = %#v, want OK workspace mode", checks["repository"])
 		}
 	})
 }

@@ -3,47 +3,29 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 
-import type { RolloverResult } from "./lifecycle.ts";
 import {
   AdapterError,
   binaryInstallMessage,
-  type Capture,
   type DoctorCheck,
+  type StatusSummary,
 } from "./rpc.ts";
 
-const usage = "Usage: /madeleine status | capture | abandon <capture-id> | doctor";
+const usage = "Usage: /madeleine status | doctor";
 
 interface CommandClient {
   doctor(repositoryRoot: string): Promise<DoctorCheck[]>;
-  listPendingCaptures(repositoryRoot: string, externalID?: string): Promise<Capture[]>;
-  abandonCapture(captureID: string): Promise<void>;
+  status(): Promise<StatusSummary>;
 }
 
-interface CaptureController {
-  currentCaptureID(): string | undefined;
-  clearCurrentCapture(captureID: string): void;
-  rollover(ctx: ExtensionCommandContext): Promise<RolloverResult>;
-}
-
-export function registerCommands(
-  pi: ExtensionAPI,
-  client: CommandClient,
-  captureController: CaptureController,
-): void {
+export function registerCommands(pi: ExtensionAPI, client: CommandClient): void {
   pi.registerCommand("madeleine", {
-    description: "Show status, capture current work, abandon unfinished work, or run doctor checks",
+    description: "Show Madeleine status or run doctor checks",
     handler: async (argumentsText, ctx) => {
       const argumentsList = argumentsText.trim().split(/\s+/).filter(Boolean);
       switch (argumentsList[0]) {
         case "status":
           if (argumentsList.length !== 1) return showUsage(ctx);
-          return showStatus(client, captureController.currentCaptureID(), ctx);
-        case "capture":
-          if (argumentsList.length !== 1) return showUsage(ctx);
-          return capture(captureController, ctx);
-        case "abandon":
-          if (argumentsList.length !== 2) return showUsage(ctx);
-          return abandon(client, captureController, argumentsList[1]!, ctx);
+          return showStatus(client, ctx);
         case "doctor":
           if (argumentsList.length !== 1) return showUsage(ctx);
           return showDoctor(client, ctx);
@@ -54,85 +36,21 @@ export function registerCommands(
   });
 }
 
-async function showStatus(
-  client: CommandClient,
-  currentCaptureID: string | undefined,
-  ctx: ExtensionCommandContext,
-): Promise<void> {
+async function showStatus(client: CommandClient, ctx: ExtensionCommandContext): Promise<void> {
   try {
-    const pendingCaptures = (await client.listPendingCaptures(ctx.cwd)).filter(isPendingCapture);
-    if (pendingCaptures.length === 0) {
-      ctx.ui.notify("Madeleine has no open or pending Captures in this repository.", "info");
-      return;
-    }
-    const lines = pendingCaptures.map((capture) => {
-      const marker = capture.id === currentCaptureID ? "*" : " ";
-      return `${marker} ${capture.id}  ${capture.status}  ${capture.started_at}`;
-    });
-    ctx.ui.notify(["Madeleine Captures (* current):", ...lines].join("\n"), "info");
+    const summary = await client.status();
+    const lines = [
+      `Repositories: ${summary.repositories}`,
+      `Conversations: ${summary.conversations}`,
+      `Episodes: ${summary.published_episodes} published, ${summary.pending_episodes} pending`,
+      `Commits: ${summary.landed_commits} landed, ${summary.unlanded_commits} unlanded`,
+    ];
+    ctx.ui.notify(lines.join("\n"), "info");
   } catch (error) {
     const message = error instanceof AdapterError && error.kind === "unavailable"
       ? binaryInstallMessage
       : "Madeleine status is unavailable.";
     ctx.ui.notify(message, "error");
-  }
-}
-
-async function capture(
-  captureController: CaptureController,
-  ctx: ExtensionCommandContext,
-): Promise<void> {
-  try {
-    await ctx.waitForIdle();
-    const result = await captureController.rollover(ctx);
-    let outcome: string;
-    switch (result.finalization.status) {
-      case "abandoned":
-        outcome = `Abandoned empty Capture ${result.finalization.captureID}.`;
-        break;
-      case "published":
-        outcome = `Published Episode ${result.finalization.episodeID} from Capture ${result.finalization.captureID}.`;
-        break;
-      case "pending":
-        outcome = `Capture ${result.finalization.captureID} remains pending publication.`;
-        break;
-    }
-    ctx.ui.notify(`${outcome}\nStarted Capture ${result.startedCaptureID}.`, "info");
-  } catch {
-    ctx.ui.notify("Madeleine could not capture the current work.", "error");
-  }
-}
-
-async function abandon(
-  client: CommandClient,
-  captureController: CaptureController,
-  captureID: string,
-  ctx: ExtensionCommandContext,
-): Promise<void> {
-  try {
-    const pendingCaptures = await client.listPendingCaptures(ctx.cwd);
-    const canAbandon = pendingCaptures.some(
-      (capture) => capture.id === captureID && isPendingCapture(capture),
-    );
-    if (!canAbandon) {
-      ctx.ui.notify("That Capture is not open or pending in this repository.", "error");
-      return;
-    }
-    if (!ctx.hasUI) {
-      ctx.ui.notify("Capture abandonment requires interactive confirmation.", "error");
-      return;
-    }
-    const confirmed = await ctx.ui.confirm(
-      "Abandon Madeleine Capture?",
-      `Delete unfinished data for ${captureID}?`,
-    );
-    if (!confirmed) return;
-
-    await client.abandonCapture(captureID);
-    captureController.clearCurrentCapture(captureID);
-    ctx.ui.notify(`Abandoned Madeleine Capture ${captureID}.`, "info");
-  } catch {
-    ctx.ui.notify("Madeleine could not abandon that Capture.", "error");
   }
 }
 
@@ -149,10 +67,6 @@ async function showDoctor(client: CommandClient, ctx: ExtensionCommandContext): 
       : "Madeleine doctor is unavailable.";
     ctx.ui.notify(message, "error");
   }
-}
-
-function isPendingCapture(capture: Capture): boolean {
-  return capture.status === "open" || capture.status === "pending_summary";
 }
 
 function showUsage(ctx: ExtensionCommandContext): void {

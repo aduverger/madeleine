@@ -3,16 +3,24 @@ PI_PACKAGE_DIR := harnesses/pi
 NPM_REGISTRY ?= https://registry.npmjs.org/
 NPM_TAG ?= latest
 
-.PHONY: fmt-check test vet build check pack-check release
+.PHONY: fmt fmt-check lint test vet build check pack-check release
 
 GO_TEST_PACKAGES := ./cmd/... ./internal/... ./test/e2e
 GO_BUILD_PACKAGES := ./cmd/... ./internal/...
 
+fmt:
+	@command -v golangci-lint >/dev/null 2>&1 || { echo "golangci-lint not found (install: mise use golangci-lint or https://golangci-lint.run/docs/welcome/install/)"; exit 1; }
+	golangci-lint fmt ./...
+
 fmt-check:
 	@files="$$(gofmt -l cmd internal test)"; test -z "$$files" || { printf '%s\n' "$$files"; exit 1; }
 
+lint:
+	@command -v golangci-lint >/dev/null 2>&1 || { echo "golangci-lint not found (install: mise use golangci-lint or https://golangci-lint.run/docs/welcome/install/)"; exit 1; }
+	golangci-lint run ./...
+
 test:
-	go test $(GO_TEST_PACKAGES)
+	go test -race $(GO_TEST_PACKAGES)
 
 vet:
 	go vet $(GO_TEST_PACKAGES)
@@ -20,7 +28,7 @@ vet:
 build:
 	go build $(GO_BUILD_PACKAGES)
 
-check: fmt-check test vet build
+check: fmt-check lint test vet build
 
 pack-check:
 	cd $(PI_PACKAGE_DIR) && npm run pack:check

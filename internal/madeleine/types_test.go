@@ -18,7 +18,6 @@ func TestGeneratedIDsAreUUIDv7(t *testing.T) {
 	}{
 		{"repository", func() (string, error) { value, err := newRepositoryID(); return string(value), err }},
 		{"conversation", func() (string, error) { value, err := newConversationID(); return string(value), err }},
-		{"capture", func() (string, error) { value, err := newCaptureID(); return string(value), err }},
 		{"episode", func() (string, error) { value, err := newEpisodeID(); return string(value), err }},
 	}
 
@@ -54,25 +53,5 @@ func TestPublicTimestampJSONUsesUTCRFC3339Nano(t *testing.T) {
 	}
 	if !strings.Contains(string(encoded), `"ended_at":"2026-01-02T03:04:05.123456789Z"`) {
 		t.Fatalf("JSON = %s, want UTC RFC3339Nano timestamp", encoded)
-	}
-}
-
-func TestDomainConstants(t *testing.T) {
-	t.Parallel()
-
-	if HarnessPi != "pi" {
-		t.Fatalf("HarnessPi = %q, want pi", HarnessPi)
-	}
-	got := []CaptureStatus{
-		CaptureStatusOpen,
-		CaptureStatusPendingSummary,
-		CaptureStatusFinalized,
-		CaptureStatusAbandoned,
-	}
-	want := []CaptureStatus{"open", "pending_summary", "finalized", "abandoned"}
-	for index := range want {
-		if got[index] != want[index] {
-			t.Errorf("status %d = %q, want %q", index, got[index], want[index])
-		}
 	}
 }

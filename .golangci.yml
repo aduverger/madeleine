@@ -1,0 +1,37 @@
+version: "2"
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+
+linters:
+  default: standard
+  enable:
+    - errorlint
+    - gosec
+    - modernize
+    - nilerr
+    - noctx
+    - rowserrcheck
+    - sqlclosecheck
+    - unparam
+  settings:
+    gosec:
+      excludes:
+        - G304
+        - G703
+  exclusions:
+    presets:
+      - common-false-positives
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters:
+          - gosec
+          - noctx
+          - unparam
+      - path: internal/gitcmd/
+        linters:
+          - gosec
+        text: "G204"

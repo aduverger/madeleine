@@ -156,6 +156,12 @@ func openSQLite(databasePath string) (*sql.DB, error) {
 }
 
 func enableWAL(ctx context.Context, db *sql.DB) error {
+	var currentMode string
+	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&currentMode); err == nil &&
+		strings.EqualFold(currentMode, "wal") {
+		return nil
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 

@@ -20,204 +20,156 @@ type decodedResponse struct {
 	Error           *responseError  `json:"error"`
 }
 
-func TestEveryRPCMethod(t *testing.T) {
+func TestEveryRPCv2Method(t *testing.T) {
 	repository := initializeTestRepository(t, filepath.Join(t.TempDir(), "repository with spaces"))
 	home := filepath.Join(t.TempDir(), "Madeleine home with spaces")
 	ctx := context.Background()
 
-	start := callRPC(t, ctx, home, "capture.start", madeleine.StartCaptureRequest{
-		RepositoryRoot: repository,
-		ConversationKey: madeleine.ConversationKey{
-			Harness: madeleine.HarnessPi, ExternalID: "conversation-1",
-		},
-		StartCursor: "entry-1",
+	// 1. repository.resolve
+	resolveResp := callRPC(t, ctx, home, "repository.resolve", resolveRepositoryParams{Path: repository})
+	var repo madeleine.Repository
+	decodeResult(t, resolveResp, &repo)
+	if repo.ID == "" {
+		t.Fatalf("resolved repo = %#v", repo)
+	}
+
+	// 2. conversation.bump_compaction
+	convKey := madeleine.ConversationKey{Harness: madeleine.HarnessPi, ExternalID: "conv-rpc-1"}
+	bumpResp := callRPC(t, ctx, home, "conversation.bump_compaction", madeleine.BumpCompactionRequest{
+		ConversationKey: convKey,
 	})
-	var capture madeleine.Capture
-	decodeResult(t, start, &capture)
-	if capture.Status != madeleine.CaptureStatusOpen {
-		t.Fatalf("start status = %q", capture.Status)
+	var conv madeleine.Conversation
+	decodeResult(t, bumpResp, &conv)
+	if conv.CompactionEpoch != 1 {
+		t.Fatalf("compaction epoch = %d, want 1", conv.CompactionEpoch)
 	}
 
-	get := callRPC(t, ctx, home, "capture.get", captureReference{CaptureID: capture.ID})
-	var fetched madeleine.Capture
-	decodeResult(t, get, &fetched)
-	if fetched.ID != capture.ID {
-		t.Fatalf("get ID = %q, want %q", fetched.ID, capture.ID)
-	}
-
-	path := filepath.Join(capture.WorktreeRoot, "path with spaces.txt")
+	// Create a commit on the repo.
+	path := filepath.Join(repo.WorktreeRoot, "path with spaces.txt")
 	if err := os.WriteFile(path, []byte("changed\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	callRPC(t, ctx, home, "capture.record_write", madeleine.RecordWriteRequest{
-		CaptureID: capture.ID,
-		Path:      path,
-	})
+	runGit(t, repository, "add", "path with spaces.txt")
+	runGit(t, repository, "commit", "-m", "feat: add spaced path")
+	commitSHA := strings.TrimSpace(runGitOutput(t, repository, "rev-parse", "HEAD"))
 
-	pending := callRPC(t, ctx, home, "capture.list_pending", madeleine.PendingCaptureQuery{
+	// 3. episode.create
+	createResp := callRPC(t, ctx, home, "episode.create", madeleine.CreateEpisodeRequest{
+		ConversationKey: convKey,
+		BoundaryCursor:  "cursor-1",
+		Entries: []madeleine.TranscriptEntry{
+			{Kind: madeleine.TranscriptEntryUser, Text: "Add spaced path for testing"},
+			{Kind: madeleine.TranscriptEntryAssistant, Text: "Using deterministic delimiter token"},
+		},
+		Files:   []madeleine.EpisodeFileInput{{RepositoryRoot: repository, Path: path}},
+		Commits: []madeleine.EpisodeCommitInput{{RepositoryRoot: repository, SHA: commitSHA}},
+	})
+	var created madeleine.CreateEpisodeResult
+	decodeResult(t, createResp, &created)
+	if !created.Created || created.Episode.ID == "" {
+		t.Fatalf("created = %#v", created)
+	}
+
+	// 3b. conversation.boundaries
+	boundariesResp := callRPC(t, ctx, home, "conversation.boundaries", madeleine.ConversationBoundariesRequest{
+		ConversationKey: convKey,
+	})
+	var boundaries []string
+	decodeResult(t, boundariesResp, &boundaries)
+	if len(boundaries) != 1 || boundaries[0] != "cursor-1" {
+		t.Fatalf("boundaries = %#v, want [cursor-1]", boundaries)
+	}
+
+	// 4. episode.sync_rebases
+	syncResp := callRPC(t, ctx, home, "episode.sync_rebases", madeleine.SyncRebasesRequest{
 		RepositoryRoot: repository,
-		ConversationKey: &madeleine.ConversationKey{
-			Harness: madeleine.HarnessPi, ExternalID: "conversation-1",
-		},
 	})
-	var captures []madeleine.Capture
-	decodeResult(t, pending, &captures)
-	if len(captures) != 1 || captures[0].ID != capture.ID {
-		t.Fatalf("pending captures = %#v", captures)
+	var syncRes madeleine.SyncRebasesResult
+	decodeResult(t, syncResp, &syncRes)
+	if syncRes.RepositoryID != repo.ID {
+		t.Fatalf("syncRes = %#v", syncRes)
 	}
 
-	sealed := callRPC(t, ctx, home, "capture.seal", madeleine.SealCaptureRequest{
-		CaptureID: capture.ID,
-		EndCursor: "entry-2",
-		Transcript: &madeleine.TranscriptInput{
-			FormatVersion: madeleine.TranscriptFormatVersion,
-			Entries:       []madeleine.TranscriptEntry{{Kind: madeleine.TranscriptEntryUser, Text: "RPC evidence"}},
-		},
-	})
-	var draft madeleine.FinalizationDraft
-	decodeResult(t, sealed, &draft)
-	if draft.Status != madeleine.CaptureStatusPendingSummary {
-		t.Fatalf("sealed status = %q", draft.Status)
+	// 5. episode.list_pending
+	pendingResp := callRPC(t, ctx, home, "episode.list_pending", madeleine.ListPendingRequest{})
+	var pending []madeleine.PendingEpisode
+	decodeResult(t, pendingResp, &pending)
+	if len(pending) != 1 || pending[0].Episode.ID != created.Episode.ID {
+		t.Fatalf("pending = %#v", pending)
 	}
 
-	published := callRPC(t, ctx, home, "episode.publish", madeleine.PublishEpisodeRequest{
-		CaptureID:       capture.ID,
-		L1:              "Changed a path to verify RPC dispatch.",
-		L2:              "The integration test invokes every RPC method through a fresh service.",
-		CompactEvidence: "RPC compact evidence",
+	// 6. episode.publish
+	pubResp := callRPC(t, ctx, home, "episode.publish", madeleine.PublishEpisodeRequest{
+		EpisodeID: created.Episode.ID,
+		L1:        "Added spaced path with deterministic delimiter.",
+		L2:        "Integration test verifying all 11 protocol v2 RPC methods.",
 	})
-	var episode madeleine.Episode
-	decodeResult(t, published, &episode)
+	var published madeleine.Episode
+	decodeResult(t, pubResp, &published)
+	if published.SummaryStatus != madeleine.SummaryStatusPublished {
+		t.Fatalf("published = %#v", published)
+	}
 
-	contextResponse := callRPC(t, ctx, home, "context.for_paths", madeleine.ContextRequest{
+	// 7. repository.reconcile
+	runGit(t, repository, "update-ref", "refs/remotes/origin/main", commitSHA)
+	runGit(t, repository, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	recResp := callRPC(t, ctx, home, "repository.reconcile", madeleine.ReconcileRepositoryRequest{
+		RepositoryRoot: repository,
+	})
+	var recRes madeleine.ReconcileResult
+	decodeResult(t, recResp, &recRes)
+	if recRes.Landed != 1 {
+		t.Fatalf("recRes = %#v, want Landed=1", recRes)
+	}
+
+	// 8. context.for_paths
+	ctxResp := callRPC(t, ctx, home, "context.for_paths", madeleine.ContextRequest{
 		RepositoryRoot: repository,
 		Paths:          []string{path},
 	})
 	var contexts []madeleine.FileContext
-	decodeResult(t, contextResponse, &contexts)
-	if len(contexts) != 1 || len(contexts[0].Episodes) != 1 {
+	decodeResult(t, ctxResp, &contexts)
+	if len(contexts) != 1 || len(contexts[0].Episodes) != 1 ||
+		contexts[0].Episodes[0].EpisodeID != created.Episode.ID ||
+		contexts[0].Episodes[0].Scope != madeleine.ScopeLanded {
 		t.Fatalf("contexts = %#v", contexts)
 	}
 
-	detailResponse := callRPC(t, ctx, home, "episode.get", madeleine.EpisodeRequest{
-		RepositoryRoot: repository,
-		EpisodeID:      episode.ID,
+	// 9. episode.get
+	detailResp := callRPC(t, ctx, home, "episode.get", madeleine.EpisodeRequest{
+		EpisodeID: created.Episode.ID,
 	})
 	var detail madeleine.EpisodeDetail
-	decodeResult(t, detailResponse, &detail)
-	if detail.EpisodeID != episode.ID || detail.TranscriptID != episode.TranscriptID {
-		t.Fatalf("detail = %#v, want Episode %q Transcript %q", detail, episode.ID, episode.TranscriptID)
+	decodeResult(t, detailResp, &detail)
+	if detail.EpisodeID != created.Episode.ID || detail.EntryCount != 2 {
+		t.Fatalf("detail = %#v", detail)
 	}
 
-	transcriptResponse := callRPC(t, ctx, home, "transcript.get", madeleine.TranscriptRequest{
-		RepositoryRoot: repository,
-		TranscriptID:   episode.TranscriptID,
-		View:           madeleine.TranscriptViewCompact,
+	// 10. transcript.get (FTS5 query)
+	transcriptResp := callRPC(t, ctx, home, "transcript.get", madeleine.TranscriptRequest{
+		EpisodeID: created.Episode.ID,
+		Query:     "deterministic delimiter",
 	})
 	var transcript madeleine.TranscriptView
-	decodeResult(t, transcriptResponse, &transcript)
-	if transcript.Compact != "RPC compact evidence" {
-		t.Fatalf("compact Transcript = %q", transcript.Compact)
+	decodeResult(t, transcriptResp, &transcript)
+	if len(transcript.Entries) != 2 || !transcript.Entries[1].Matched {
+		t.Fatalf("transcript = %#v", transcript)
 	}
 
-	secondStart := callRPC(t, ctx, home, "capture.start", madeleine.StartCaptureRequest{
+	// 11. path.search
+	searchResp := callRPC(t, ctx, home, "path.search", madeleine.SearchPathRequest{
 		RepositoryRoot: repository,
-		ConversationKey: madeleine.ConversationKey{
-			Harness: madeleine.HarnessPi, ExternalID: "conversation-2",
-		},
-		StartCursor: "entry-3",
+		Path:           path,
+		Query:          "delimiter",
 	})
-	var secondCapture madeleine.Capture
-	decodeResult(t, secondStart, &secondCapture)
-	callRPC(t, ctx, home, "capture.abandon", captureReference{CaptureID: secondCapture.ID})
-}
-
-func TestRawTranscriptRPCPagesStayBelowAdapterOutputCap(t *testing.T) {
-	repository := initializeTestRepository(t, filepath.Join(t.TempDir(), "repository"))
-	home := filepath.Join(t.TempDir(), "home")
-	ctx := context.Background()
-	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
-	if err != nil {
-		t.Fatal(err)
-	}
-	capture, err := service.StartCapture(ctx, madeleine.StartCaptureRequest{
-		RepositoryRoot: repository,
-		ConversationKey: madeleine.ConversationKey{
-			Harness: madeleine.HarnessPi, ExternalID: "large-rpc-page",
-		},
-		StartCursor: "start",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := service.RecordWrite(ctx, madeleine.RecordWriteRequest{
-		CaptureID: capture.ID, Path: filepath.Join(capture.WorktreeRoot, "large.txt"),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	const adapterOutputCap = 16 * 1024 * 1024
-	entries := make([]madeleine.TranscriptEntry, 50)
-	for index := range entries {
-		entries[index] = madeleine.TranscriptEntry{
-			Kind: madeleine.TranscriptEntryUser,
-			Text: strings.Repeat("x", 400*1024),
-		}
-	}
-	if len(entries)*len(entries[0].Text) <= adapterOutputCap {
-		t.Fatal("test Transcript does not exceed the adapter output cap")
-	}
-	draft, err := service.SealCapture(ctx, madeleine.SealCaptureRequest{
-		CaptureID: capture.ID,
-		EndCursor: "end",
-		Transcript: &madeleine.TranscriptInput{
-			FormatVersion: madeleine.TranscriptFormatVersion,
-			Entries:       entries,
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := service.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	offset := 0
-	retrieved := 0
-	pages := 0
-	for {
-		response, outputBytes := callRPCSized(t, ctx, home, "transcript.get", madeleine.TranscriptRequest{
-			RepositoryRoot: repository,
-			TranscriptID:   draft.TranscriptID,
-			View:           madeleine.TranscriptViewRaw,
-			Offset:         offset,
-		})
-		if outputBytes >= adapterOutputCap {
-			t.Fatalf("raw RPC page = %d bytes, want below %d", outputBytes, adapterOutputCap)
-		}
-		var page madeleine.TranscriptView
-		decodeResult(t, response, &page)
-		retrieved += len(page.Entries)
-		pages++
-		if page.NextOffset == nil {
-			break
-		}
-		if *page.NextOffset <= offset {
-			t.Fatalf("next offset = %d after %d", *page.NextOffset, offset)
-		}
-		offset = *page.NextOffset
-	}
-	if retrieved != len(entries) || pages < 2 {
-		t.Fatalf("retrieved %d entries in %d pages, want %d entries in multiple pages", retrieved, pages, len(entries))
+	var searchRes madeleine.SearchPathResult
+	decodeResult(t, searchResp, &searchRes)
+	if len(searchRes.Hits) != 1 || searchRes.Hits[0].EpisodeID != created.Episode.ID {
+		t.Fatalf("searchRes = %#v", searchRes)
 	}
 }
 
 func callRPC(t *testing.T, ctx context.Context, home, method string, params any) decodedResponse {
-	t.Helper()
-	response, _ := callRPCSized(t, ctx, home, method, params)
-	return response
-}
-
-func callRPCSized(t *testing.T, ctx context.Context, home, method string, params any) (decodedResponse, int) {
 	t.Helper()
 	request, err := json.Marshal(struct {
 		ProtocolVersion int `json:"protocol_version"`
@@ -246,7 +198,7 @@ func callRPCSized(t *testing.T, ctx context.Context, home, method string, params
 	if response.ProtocolVersion != ProtocolVersion || !response.OK || response.Error != nil {
 		t.Fatalf("%s response = %#v", method, response)
 	}
-	return response, output.Len()
+	return response
 }
 
 func decodeResult(t *testing.T, response decodedResponse, destination any) {
@@ -264,7 +216,7 @@ func initializeTestRepository(t *testing.T, directory string) string {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	runGit(t, directory, "init")
+	runGit(t, directory, "init", "-b", "main")
 	runGit(t, directory, "config", "user.email", "test@example.com")
 	runGit(t, directory, "config", "user.name", "Test User")
 	if err := os.WriteFile(filepath.Join(directory, "initial.txt"), []byte("initial\n"), 0o600); err != nil {
@@ -277,9 +229,16 @@ func initializeTestRepository(t *testing.T, directory string) string {
 
 func runGit(t *testing.T, directory string, args ...string) {
 	t.Helper()
+	_ = runGitOutput(t, directory, args...)
+}
+
+func runGitOutput(t *testing.T, directory string, args ...string) string {
+	t.Helper()
 	command := exec.Command("git", args...)
 	command.Dir = directory
-	if output, err := command.CombinedOutput(); err != nil {
+	output, err := command.CombinedOutput()
+	if err != nil {
 		t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, output)
 	}
+	return string(output)
 }

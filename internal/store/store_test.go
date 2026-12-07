@@ -17,7 +17,7 @@ func TestOpenMigratesAndReopensStore(t *testing.T) {
 	t.Parallel()
 
 	home := filepath.Join(t.TempDir(), "private", "madeleine")
-	store := openTestStore(t, home)
+	database := openTestStore(t, home)
 
 	if _, err := os.Stat(filepath.Join(home, databaseName)); err != nil {
 		t.Fatalf("database file: %v", err)
@@ -33,13 +33,13 @@ func TestOpenMigratesAndReopensStore(t *testing.T) {
 	}
 
 	var appliedAt string
-	if err := store.db.QueryRow("SELECT applied_at FROM schema_migrations WHERE version = 1").Scan(&appliedAt); err != nil {
+	if err := database.db.QueryRow("SELECT applied_at FROM schema_migrations WHERE version = 1").Scan(&appliedAt); err != nil {
 		t.Fatalf("read migration: %v", err)
 	}
-	if err := store.Close(); err != nil {
+	if err := database.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
-	if err := store.Close(); err != nil {
+	if err := database.Close(); err != nil {
 		t.Fatalf("close store again: %v", err)
 	}
 
@@ -53,22 +53,12 @@ func TestOpenMigratesAndReopensStore(t *testing.T) {
 	}
 
 	for _, table := range []string{
-		"repositories", "repository_aliases", "conversations", "captures", "capture_paths",
-		"transcripts", "transcript_entries", "episodes", "episode_files",
+		"repositories", "repository_aliases", "conversations",
+		"episodes", "episode_entries", "episode_entries_fts",
+		"episode_files", "episode_commits",
 	} {
 		if !databaseObjectExists(t, reopened.db, "table", table) {
 			t.Errorf("table %q does not exist", table)
-		}
-	}
-	for _, table := range []string{"conversations", "captures", "episodes"} {
-		var count int
-		if err := reopened.db.QueryRow(
-			"SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'transcript_ref'", table,
-		).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		if count != 0 {
-			t.Errorf("table %q retains transcript_ref", table)
 		}
 	}
 
@@ -80,12 +70,12 @@ func TestOpenMigratesAndReopensStore(t *testing.T) {
 	}
 	fresh := openTestStore(t, home)
 	defer fresh.Close()
-	var freshMigrationCount int
-	if err := fresh.db.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&freshMigrationCount); err != nil {
+	version, err := fresh.SchemaVersion(context.Background())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if freshMigrationCount != 3 {
-		t.Fatalf("fresh migration count = %d, want 3", freshMigrationCount)
+	if version != 1 {
+		t.Fatalf("fresh schema version = %d, want 1", version)
 	}
 }
 
@@ -95,12 +85,14 @@ func TestSchemaIndexes(t *testing.T) {
 	database := openTestStore(t, t.TempDir())
 	defer database.Close()
 	indexes := []string{
-		"captures_one_open_per_conversation_idx",
-		"captures_repository_status_started_idx",
-		"captures_conversation_status_started_idx",
-		"episodes_repository_ended_id_idx",
-		"episode_files_repository_path_episode_idx",
-		"transcripts_repository_id_idx",
+		"repository_aliases_repo_idx",
+		"episodes_pending_idx",
+		"episodes_conversation_idx",
+		"episode_files_landed_lookup_idx",
+		"episode_files_repo_path_idx",
+		"episode_commits_unlanded_idx",
+		"episode_commits_current_sha_idx",
+		"episode_commits_episode_idx",
 	}
 	for _, index := range indexes {
 		if !databaseObjectExists(t, database.db, "index", index) {
@@ -109,64 +101,99 @@ func TestSchemaIndexes(t *testing.T) {
 	}
 }
 
-func TestTranscriptSchemaOwnsEvidenceWithoutFileReferences(t *testing.T) {
+func TestFTS5IndexesNeighborsAndCascadesOnDelete(t *testing.T) {
 	t.Parallel()
 
-	store := openTestStore(t, t.TempDir())
-	defer store.Close()
-	for table, column := range map[string]string{
-		"captures": "transcript_id",
-		"episodes": "transcript_id",
-	} {
-		var count int
-		if err := store.db.QueryRow(
-			"SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?", table, column,
-		).Scan(&count); err != nil {
-			t.Fatal(err)
+	ctx := context.Background()
+	database := openTestStore(t, t.TempDir())
+	defer database.Close()
+
+	now := time.Now().UTC()
+	err := database.WithTransaction(ctx, func(tx *Tx) error {
+		if _, err := tx.UpsertConversation(ctx, "conv-1", "pi", "ext-1", now); err != nil {
+			return err
 		}
-		if count != 1 {
-			t.Errorf("%s column %q count = %d, want 1", table, column, count)
+		if err := tx.InsertEpisode(ctx, EpisodeRecord{
+			ID:             "ep-1",
+			ConversationID: "conv-1",
+			Harness:        "pi",
+			BoundaryCursor: "cur-1",
+			SummaryStatus:  "pending",
+			StartedAt:      now,
+			EndedAt:        now,
+			CreatedAt:      now,
+		}); err != nil {
+			return err
 		}
+		return tx.InsertEpisodeEntries(ctx, "ep-1", []EpisodeEntryRecord{
+			{Position: 0, Kind: "user", Text: "opening request"},
+			{Position: 1, Kind: "assistant", Text: "before neighbor"},
+			{Position: 2, Kind: "assistant", Text: "chosen exponential-backoff because origin/HEAD retries"},
+			{Position: 3, Kind: "user", Text: "after neighbor"},
+			{Position: 4, Kind: "assistant", Text: "unrelated closing remark"},
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for table, columns := range map[string][]string{
-		"conversations": {"transcript_ref"},
-		"captures":      {"transcript_ref"},
-		"episodes":      {"transcript_ref", "start_cursor", "end_cursor"},
-	} {
-		for _, column := range columns {
-			var count int
-			if err := store.db.QueryRow(
-				"SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?", table, column,
-			).Scan(&count); err != nil {
-				t.Fatal(err)
-			}
-			if count != 0 {
-				t.Errorf("%s retains column %q", table, column)
-			}
-		}
+
+	entries, err := database.SearchEpisodeEntriesFTS(ctx, "ep-1", "exponential-backoff origin/HEAD", 10)
+	if err != nil {
+		t.Fatalf("SearchEpisodeEntriesFTS: %v", err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("len(entries) = %d, want 3 (matched + +/-1 neighbor): %#v", len(entries), entries)
+	}
+	if entries[0].Position != 1 || entries[0].Matched {
+		t.Fatalf("entry[0] = %#v, want position 1 matched=false", entries[0])
+	}
+	if entries[1].Position != 2 || !entries[1].Matched {
+		t.Fatalf("entry[1] = %#v, want position 2 matched=true", entries[1])
+	}
+	if entries[2].Position != 3 || entries[2].Matched {
+		t.Fatalf("entry[2] = %#v, want position 3 matched=false", entries[2])
+	}
+
+	// Deleting episode cascades to episode_entries and removes rows from FTS5 index via trigger.
+	if _, err := database.db.ExecContext(ctx, "DELETE FROM episodes WHERE id = 'ep-1'"); err != nil {
+		t.Fatalf("delete episode: %v", err)
+	}
+	afterDelete, err := database.SearchEpisodeEntriesFTS(ctx, "ep-1", "exponential-backoff", 10)
+	if err != nil {
+		t.Fatalf("SearchEpisodeEntriesFTS after delete: %v", err)
+	}
+	if len(afterDelete) != 0 {
+		t.Fatalf("entries after delete = %#v, want empty", afterDelete)
+	}
+	var ftsCount int
+	if err := database.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM episode_entries_fts WHERE episode_entries_fts MATCH '\"exponential-backoff\"'",
+	).Scan(&ftsCount); err != nil {
+		t.Fatalf("count fts rows: %v", err)
+	}
+	if ftsCount != 0 {
+		t.Fatalf("fts count after cascade delete = %d, want 0", ftsCount)
 	}
 }
 
-func TestCaptureSchemaContainsNoGitAttribution(t *testing.T) {
+func TestBuildFTSQuery(t *testing.T) {
 	t.Parallel()
 
-	store := openTestStore(t, t.TempDir())
-	defer store.Close()
-	if databaseObjectExists(t, store.db, "table", "capture_git_baseline_paths") {
-		t.Fatal("Git baseline table exists")
+	tests := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "", want: ""},
+		{raw: "   ", want: ""},
+		{raw: "retry backoff", want: `"retry" "backoff"`},
+		{raw: "foo-bar origin/HEAD", want: `"foo-bar" "origin/HEAD"`},
+		{raw: `"squash merge" OR rebase`, want: `"squash merge" OR "rebase"`},
+		{raw: "OR leading", want: `"OR" "leading"`},
+		{raw: "trailing OR", want: `"trailing" "OR"`},
 	}
-	for table, column := range map[string]string{
-		"captures":      "git_start_head",
-		"capture_paths": "source",
-	} {
-		var count int
-		if err := store.db.QueryRow(
-			"SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?", table, column,
-		).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		if count != 0 {
-			t.Errorf("%s column %q exists", table, column)
+	for _, test := range tests {
+		if got := BuildFTSQuery(test.raw); got != test.want {
+			t.Errorf("BuildFTSQuery(%q) = %q, want %q", test.raw, got, test.want)
 		}
 	}
 }
@@ -226,12 +253,12 @@ func TestPlatformStoreHome(t *testing.T) {
 func TestEveryConnectionUsesRequiredSettings(t *testing.T) {
 	t.Parallel()
 
-	store := openTestStore(t, t.TempDir())
-	defer store.Close()
+	database := openTestStore(t, t.TempDir())
+	defer database.Close()
 
 	connections := make([]*sql.Conn, maxOpenConnections)
 	for index := range connections {
-		connection, err := store.db.Conn(context.Background())
+		connection, err := database.db.Conn(context.Background())
 		if err != nil {
 			t.Fatalf("connection %d: %v", index, err)
 		}
@@ -250,28 +277,28 @@ func TestConcurrentOpenAppliesFirstMigrationOnce(t *testing.T) {
 
 	home := t.TempDir()
 	start := make(chan struct{})
-	errorsByStore := make(chan error, 2)
-	for range 2 {
+	errorsByStore := make(chan error, 4)
+	for range 4 {
 		go func() {
 			<-start
-			store, err := Open(context.Background(), home)
+			database, err := Open(context.Background(), home)
 			if err == nil {
-				err = store.Close()
+				err = database.Close()
 			}
 			errorsByStore <- err
 		}()
 	}
 	close(start)
-	for range 2 {
+	for range 4 {
 		if err := <-errorsByStore; err != nil {
 			t.Fatalf("concurrent Open: %v", err)
 		}
 	}
 
-	store := openTestStore(t, home)
-	defer store.Close()
+	database := openTestStore(t, home)
+	defer database.Close()
 	var count int
-	if err := store.db.QueryRow("SELECT COUNT(*) FROM schema_migrations WHERE version = 1").Scan(&count); err != nil {
+	if err := database.db.QueryRow("SELECT COUNT(*) FROM schema_migrations WHERE version = 1").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
@@ -318,6 +345,9 @@ func TestFailingMigrationRollsBackOnlyThatMigration(t *testing.T) {
 		}
 		versions = append(versions, version)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if len(versions) != 1 || versions[0] != 1 {
 		t.Fatalf("applied versions = %v, want [1]", versions)
 	}
@@ -327,13 +357,13 @@ func TestOpenRejectsFutureMigrationVersion(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	store := openTestStore(t, home)
-	if _, err := store.db.Exec(
+	database := openTestStore(t, home)
+	if _, err := database.db.Exec(
 		"INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
 		5, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Close(); err != nil {
+	if err := database.Close(); err != nil {
 		t.Fatal(err)
 	}
 

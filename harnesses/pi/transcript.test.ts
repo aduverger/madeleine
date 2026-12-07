@@ -1,262 +1,122 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
 
 import {
-  maxMutationErrorCharacters,
-  extractCaptureTranscript,
-  projectCaptureTranscript,
+  extractBranchSlice,
+  findCompactionEvictedLeafID,
+  renderSummaryInput,
   stripMadeleineContext,
 } from "./transcript.ts";
 
-function entry(id: string, parentId: string | null, message: unknown): SessionEntry {
-  return {
-    type: "message",
-    id,
-    parentId,
-    timestamp: "2026-01-01T00:00:00Z",
-    message,
-  } as SessionEntry;
-}
-
-function custom(id: string, parentId: string | null): SessionEntry {
-  return {
-    type: "custom",
-    id,
-    parentId,
-    timestamp: "2026-01-01T00:00:00Z",
-    customType: "boundary",
-    data: {},
-  };
-}
-
-function user(id: string, parentId: string, text: string): SessionEntry {
-  return entry(id, parentId, { role: "user", content: text, timestamp: 0 });
-}
-
-function assistant(id: string, parentId: string, content: unknown[]): SessionEntry {
-  return entry(id, parentId, {
-    role: "assistant",
-    content,
-    api: "test",
-    provider: "test",
-    model: "test",
-    usage: {},
-    stopReason: "stop",
-    timestamp: 0,
-  });
-}
-
-function toolResult(
-  id: string,
-  parentId: string,
-  toolName: string,
-  text: string,
-  isError = false,
-): SessionEntry {
-  return entry(id, parentId, {
-    role: "toolResult",
-    toolCallId: toolName,
-    toolName,
-    content: [{ type: "text", text }],
-    isError,
-    timestamp: 0,
-  });
-}
-
-describe("projectCaptureTranscript", () => {
-  it("projects only entries after the start cursor through the end cursor", () => {
+describe("transcript extraction (v0.2)", () => {
+  it("extracts active branch slice strictly after the latest previous boundary and isolates /tree branches", () => {
     const entries = [
-      user("before", "root", "old conversation"),
-      custom("start", "before"),
-      user("goal", "start", "implement summaries"),
-      assistant("answer", "goal", [{ type: "text", text: "I will implement them." }]),
-      custom("end", "answer"),
-    ];
-
-    const projection = projectCaptureTranscript(entries, "start", "end", ["src/a.ts"]);
-    expect(projection).toContain("implement summaries");
-    expect(projection).toContain("I will implement them");
-    expect(projection).not.toContain("old conversation");
-    expect(projection).toContain("- src/a.ts");
-  });
-
-  it("reconstructs the selected fork from parent IDs", () => {
-    const entries = [
-      custom("start", null),
-      user("goal", "start", "choose a branch"),
-      assistant("abandoned", "goal", [{ type: "text", text: "abandoned answer" }]),
-      assistant("active", "goal", [{ type: "text", text: "active answer" }]),
-      custom("end", "active"),
-    ];
-
-    const projection = projectCaptureTranscript(entries, "start", "end", []);
-    expect(projection).toContain("active answer");
-    expect(projection).not.toContain("abandoned answer");
-  });
-
-  it("includes a branch summary without traversing the abandoned branch", () => {
-    const entries: SessionEntry[] = [
-      custom("start", null),
-      user("goal", "start", "try two approaches"),
-      assistant("abandoned", "goal", [{ type: "text", text: "raw abandoned work" }]),
       {
-        type: "branch_summary",
-        id: "summary",
-        parentId: "goal",
+        type: "message",
+        id: "e1",
+        parentId: null,
         timestamp: "2026-01-01T00:00:00Z",
-        fromId: "abandoned",
-        summary: "The abandoned branch established the parser invariant.",
+        message: { role: "user", content: "Initial task" },
       },
-      assistant("tail", "summary", [{ type: "text", text: "continued on the active branch" }]),
-    ];
-
-    const projection = projectCaptureTranscript(entries, "start", "tail", []);
-    expect(projection).toContain("[Branch summary]\nThe abandoned branch established the parser invariant.");
-    expect(projection).toContain("continued on the active branch");
-    expect(projection).not.toContain("raw abandoned work");
-  });
-
-  it("includes a branch summary used as the root Capture boundary", () => {
-    const entries: SessionEntry[] = [{
-      type: "branch_summary",
-      id: "summary",
-      parentId: null,
-      timestamp: "2026-01-01T00:00:00Z",
-      fromId: "old-leaf",
-      summary: "Context carried from the previous branch.",
-    }];
-
-    expect(extractCaptureTranscript(entries, "summary", "summary").entries).toEqual([{
-      kind: "branch_summary",
-      text: "Context carried from the previous branch.",
-    }]);
-  });
-
-  it("uses raw bounded messages and omits a compaction summary", () => {
-    const entries: SessionEntry[] = [
-      custom("start", null),
-      user("goal", "start", "large refactor"),
-      assistant("before-compact", "goal", [{ type: "text", text: "Changed the parser." }]),
       {
-        type: "compaction",
-        id: "compact",
-        parentId: "before-compact",
-        timestamp: "2026-01-01T00:00:00Z",
-        summary: "Compacted summary that may include pre-Capture context.",
-        firstKeptEntryId: "goal",
-        tokensBefore: 1000,
+        type: "message",
+        id: "e2",
+        parentId: "e1",
+        timestamp: "2026-01-01T00:01:00Z",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "secret reasoning" },
+            { type: "text", text: "Editing <madeleine-context path=\"a.ts\">old</madeleine-context>a.ts" },
+            { type: "toolCall", id: "tc-1", name: "edit", arguments: { path: "src/a.ts" } },
+          ],
+        },
       },
-      assistant("tail", "compact", [{ type: "text", text: "Tests now pass." }]),
-    ];
-
-    const projection = projectCaptureTranscript(entries, "start", "tail", []);
-    expect(projection).toContain("Changed the parser.");
-    expect(projection).toContain("Tests now pass.");
-    expect(projection).not.toContain("Compacted summary that may include pre-Capture context.");
-  });
-
-  it("keeps mutation metadata without read, file-content, result, or binary bulk", () => {
-    const entries = [
-      custom("start", null),
-      user("goal", "start", "change a file"),
-      assistant("calls", "goal", [
-        { type: "toolCall", id: "read", name: "read", arguments: { path: "secret.txt" } },
-        {
-          type: "toolCall",
-          id: "write",
-          name: "write",
-          arguments: { path: "src/a.ts", content: "distinctive-write-payload" },
+      {
+        type: "message",
+        id: "e3",
+        parentId: "e2",
+        timestamp: "2026-01-01T00:02:00Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "tc-1",
+          toolName: "edit",
+          content: [{ type: "text", text: "ok" }],
+          isError: false,
         },
-        {
-          type: "toolCall",
-          id: "edit",
-          name: "edit",
-          arguments: {
-            path: "src/b.ts",
-            oldText: "distinctive-old-text",
-            newText: "distinctive-new-text",
-          },
+      },
+      // Sibling branch off e1 (after /tree navigation).
+      {
+        type: "message",
+        id: "b1",
+        parentId: "e1",
+        timestamp: "2026-01-01T00:03:00Z",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "text", text: "Alternative approach on branch B" },
+            { type: "toolCall", id: "tc-2", name: "write", arguments: { path: "src/b.ts" } },
+          ],
         },
-      ]),
-      toolResult("read-result", "calls", "read", "large secret output"),
-      toolResult("write-result", "read-result", "write", "successful write result prose"),
-      toolResult("edit-result", "write-result", "edit", "successful edit result prose"),
-      entry("image", "edit-result", {
-        role: "user",
-        content: [{ type: "image", data: "base64-payload", mimeType: "image/png" }],
-        timestamp: 0,
-      }),
-    ];
+      },
+      {
+        type: "message",
+        id: "b2",
+        parentId: "b1",
+        timestamp: "2026-01-01T00:04:00Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "tc-2",
+          toolName: "write",
+          content: [{ type: "text", text: "ok" }],
+          isError: false,
+        },
+      },
+    ] as unknown as SessionEntry[];
 
-    const projection = projectCaptureTranscript(entries, "start", "image", ["src/a.ts"]);
-    expect(projection).toContain("[Mutation write: success]\nPath: src/a.ts");
-    expect(projection).toContain("[Mutation edit: success]\nPath: src/b.ts");
-    expect(projection).not.toContain("secret.txt");
-    expect(projection).not.toContain("distinctive-write-payload");
-    expect(projection).not.toContain("distinctive-old-text");
-    expect(projection).not.toContain("distinctive-new-text");
-    expect(projection).not.toContain("large secret output");
-    expect(projection).not.toContain("successful write result prose");
-    expect(projection).not.toContain("base64-payload");
+    // Slice on branch A (e1..e3) with no prior boundary.
+    const sliceA = extractBranchSlice(entries, new Set(), "e3");
+    expect(sliceA?.mutatedPaths).toEqual(["src/a.ts"]);
+    expect(sliceA?.entries).toEqual([
+      { kind: "user", text: "Initial task" },
+      { kind: "assistant", text: "Editing a.ts" },
+      { kind: "mutation", operation: "edit", path: "src/a.ts", status: "success" },
+    ]);
+
+    // Slice on sibling branch B when e3 was previously saved: e3 is NOT an ancestor of b2,
+    // so b2 only gets branch B entries (never mixing e2/e3!).
+    const sliceB = extractBranchSlice(entries, new Set(["e3"]), "b2");
+    expect(sliceB?.mutatedPaths).toEqual(["src/b.ts"]);
+    expect(sliceB?.entries.some((e) => e.kind === "assistant" && e.text.includes("Editing a.ts"))).toBe(false);
+
+    // Compaction evicted leaf lookup finds parent of firstKeptEntryId.
+    expect(findCompactionEvictedLeafID(entries, "e3")).toBe("e2");
   });
 
-  it("retains a bounded error for a failed mutation", () => {
-    const error = `permission denied ${"x".repeat(maxMutationErrorCharacters)}`;
-    const entries = [
-      custom("start", null),
-      assistant("call", "start", [
-        { type: "toolCall", id: "edit", name: "edit", arguments: { path: "src/a.ts" } },
-      ]),
-      toolResult("failure", "call", "edit", error, true),
-    ];
+  it("strips nested madeleine-context blocks and formats summary input with files and commits", () => {
+    expect(
+      stripMadeleineContext('before <madeleine-context path="x">inner <madeleine-context>nested</madeleine-context></madeleine-context> after'),
+    ).toBe("before  after");
 
-    const projection = projectCaptureTranscript(entries, "start", "failure", []);
-    expect(projection).toContain("[Mutation edit: failure]\nPath: src/a.ts\npermission denied");
-    expect(projection).toContain("… [truncated]");
-    expect(projection).not.toContain(error);
-  });
-
-  it("returns versioned structured entries for sealing and retry", () => {
-    const entries = [
-      custom("start", null),
-      user("goal", "start", "change a file"),
-      assistant("call", "goal", [
-        { type: "toolCall", id: "write", name: "write", arguments: { path: "src/a.ts", content: "secret" } },
-      ]),
-      toolResult("result", "call", "write", "written"),
-    ];
-
-    expect(extractCaptureTranscript(entries, "start", "result")).toEqual({
-      format_version: 1,
-      entries: [
-        { kind: "user", text: "change a file" },
-        { kind: "mutation", operation: "write", path: "src/a.ts", status: "success" },
-      ],
-    });
-  });
-
-  it("recursively removes complete Madeleine context blocks", () => {
-    const injected = "before <madeleine-context>x <madeleine-context>nested</madeleine-context> y</madeleine-context> after";
-    expect(stripMadeleineContext(injected)).toBe("before  after");
-  });
-
-  it("does not discard long in-bound conversational evidence", () => {
-    const early = `early:${"x".repeat(50_000)}`;
-    const late = `late:${"y".repeat(50_000)}`;
-    const entries = [
-      custom("start", null),
-      user("goal", "start", early),
-      assistant("answer", "goal", [{ type: "text", text: late }]),
-    ];
-
-    const projection = projectCaptureTranscript(entries, "start", "answer", []);
-    expect(projection).toContain(early);
-    expect(projection).toContain(late);
-  });
-
-  it("rejects missing or unrelated boundaries instead of summarizing the full session", () => {
-    const entries = [custom("start", null), custom("other", null)];
-    expect(() => projectCaptureTranscript(entries, "missing", "other", [])).toThrow("start cursor");
-    expect(() => projectCaptureTranscript(entries, "start", "other", [])).toThrow("not on one Pi branch");
+    const rendered = renderSummaryInput(
+      {
+        id: "ep-1",
+        conversation_id: "c1",
+        conversation_key: { harness: "pi", external_id: "ext-1" },
+        harness: "pi",
+        boundary_cursor: "e3",
+        compaction_epoch: 0,
+        summary_status: "pending",
+        files: [{ repository_id: "r1", repository_label: "github.com/acme/app", path: "src/a.ts", landed: false }],
+        commits: [{ repository_id: "r1", original_sha: "abcdef1234567890", current_sha: "abcdef1234567890", subject: "feat: retry" }],
+        entry_count: 1,
+        started_at: "2026-01-01T00:00:00Z",
+        ended_at: "2026-01-01T00:01:00Z",
+        created_at: "2026-01-01T00:01:00Z",
+      },
+      [{ kind: "user", text: "Add retry logic" }],
+    );
+    expect(rendered).toContain("[github.com/acme/app] src/a.ts");
+    expect(rendered).toContain("abcdef123456 feat: retry");
+    expect(rendered).toContain("[User]\nAdd retry logic");
   });
 });
