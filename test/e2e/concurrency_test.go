@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -12,11 +13,11 @@ import (
 	"github.com/aduverger/madeleine/internal/madeleine"
 )
 
-func TestConcurrentReadersWritersAndPublishers(t *testing.T) {
+func TestConcurrentTier3ReadsEpisodeCreationPublishingAndReconciliation(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	repository := newGitRepository(t)
+	repo := newGitRepository(t)
 	service, err := madeleine.Open(ctx, madeleine.Options{Home: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -25,56 +26,89 @@ func TestConcurrentReadersWritersAndPublishers(t *testing.T) {
 
 	const agents = 20
 	readerPaths := make([]string, agents)
-	writerCaptures := make([]madeleine.Capture, agents)
-	publisherDrafts := make([]madeleine.FinalizationDraft, agents)
-	for index := range agents {
-		readerPath := fmt.Sprintf("reader/%03d.go", index)
-		readerPaths[index] = readerPath
-		publishEpisode(t, ctx, service, repository, fmt.Sprintf("reader-%03d", index), readerPath)
+	for i := range agents {
+		rel := fmt.Sprintf("reader/%03d.go", i)
+		readerPaths[i] = rel
+		writeTestFile(t, repo, rel, fmt.Sprintf("package r\nconst V%d = %d\n", i, i))
+	}
+	landedSHA := commitAll(t, repo, "feat: seed landed reader files")
+	runGit(t, repo, "update-ref", "refs/remotes/origin/main", landedSHA)
+	runGit(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 
-		writerCaptures[index] = startCapture(
-			t, ctx, service, repository, fmt.Sprintf("writer-%03d", index),
-		)
-
-		publisherCapture := startCapture(
-			t, ctx, service, repository, fmt.Sprintf("publisher-%03d", index),
-		)
-		path := fmt.Sprintf("publisher/%03d.go", index)
-		if err := service.RecordWrite(ctx, madeleine.RecordWriteRequest{
-			CaptureID: publisherCapture.ID,
-			Path:      path,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		publisherDrafts[index], err = service.SealCapture(ctx, madeleine.SealCaptureRequest{
-			CaptureID:  publisherCapture.ID,
-			EndCursor:  "end",
-			Transcript: transcriptForPath(path),
+	// Seed landed Tier 3 Episodes for concurrent readers, plus pending Episodes for concurrent publishers.
+	pendingEpisodeIDs := make([]madeleine.EpisodeID, agents)
+	for i := range agents {
+		res, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+			ConversationKey: madeleine.ConversationKey{
+				Harness:    madeleine.HarnessPi,
+				ExternalID: fmt.Sprintf("reader-%03d", i),
+			},
+			BoundaryCursor: "c1",
+			Entries:        sampleEntries(readerPaths[i]),
+			Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: readerPaths[i]}},
+			Commits:        []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: landedSHA}},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := service.PublishEpisodeSummary(ctx, madeleine.PublishEpisodeRequest{
+			EpisodeID: res.Episode.ID,
+			L1:        fmt.Sprintf("Seeded reader file %d", i),
+			L2:        "Landed before concurrent reads",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		pubPath := fmt.Sprintf("publisher/%03d.go", i)
+		pubRes, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+			ConversationKey: madeleine.ConversationKey{
+				Harness:    madeleine.HarnessAGY,
+				ExternalID: fmt.Sprintf("publisher-%03d", i),
+			},
+			BoundaryCursor: "p1",
+			Entries:        sampleEntries(pubPath),
+			Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: pubPath}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pendingEpisodeIDs[i] = pubRes.Episode.ID
+	}
+
+	// Land all seeded reader commits so Tier 3 reads run purely against SQLite.
+	rec, err := service.ReconcileRepository(ctx, madeleine.ReconcileRepositoryRequest{
+		RepositoryRoot: repo,
+		BatchLimit:     agents,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Landed != agents {
+		t.Fatalf("seeded landed = %d, want %d", rec.Landed, agents)
 	}
 
 	start := make(chan struct{})
-	operationErrors := make(chan error, agents*3)
+	operationErrors := make(chan error, agents*3+2)
 	var workers sync.WaitGroup
-	for index := range agents {
+
+	// Concurrent readers (Tier 3), writers (CreateEpisode), publishers (PublishEpisodeSummary),
+	// and reconcilers (ReconcileRepository).
+	for i := range agents {
 		workers.Add(3)
 		go func() {
 			defer workers.Done()
 			<-start
 			for range 20 {
 				contexts, err := service.ContextForPaths(ctx, madeleine.ContextRequest{
-					RepositoryRoot: repository,
-					Paths:          []string{readerPaths[index]},
+					RepositoryRoot: repo,
+					Paths:          []string{readerPaths[i]},
 				})
 				if err != nil {
 					operationErrors <- err
 					return
 				}
-				if len(contexts) != 1 || len(contexts[0].Episodes) != 1 {
-					operationErrors <- fmt.Errorf("reader %d returned incomplete context", index)
+				if len(contexts) != 1 || len(contexts[0].Episodes) != 1 || contexts[0].Episodes[0].Scope != madeleine.ScopeLanded {
+					operationErrors <- fmt.Errorf("reader %d got incomplete Tier 3 context: %#v", i, contexts)
 					return
 				}
 			}
@@ -82,212 +116,103 @@ func TestConcurrentReadersWritersAndPublishers(t *testing.T) {
 		go func() {
 			defer workers.Done()
 			<-start
-			for pathIndex := range 10 {
-				path := fmt.Sprintf("writer/%03d/%03d.go", index, pathIndex)
-				if err := service.RecordWrite(ctx, madeleine.RecordWriteRequest{
-					CaptureID: writerCaptures[index].ID,
-					Path:      path,
-				}); err != nil {
-					operationErrors <- err
-					return
-				}
-			}
-		}()
-		go func() {
-			defer workers.Done()
-			<-start
-			_, err := service.PublishEpisode(ctx, madeleine.PublishEpisodeRequest{
-				CaptureID:       publisherDrafts[index].CaptureID,
-				L1:              fmt.Sprintf("Published agent %d", index),
-				L2:              "Concurrent publication test",
-				CompactEvidence: fmt.Sprintf("publisher evidence %d", index),
+			path := fmt.Sprintf("writer/%03d.go", i)
+			res, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+				ConversationKey: madeleine.ConversationKey{
+					Harness:    madeleine.HarnessPi,
+					ExternalID: fmt.Sprintf("writer-%03d", i),
+				},
+				BoundaryCursor: "w1",
+				Entries:        sampleEntries(path),
+				Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: path}},
+				Commits:        []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: landedSHA}},
 			})
 			if err != nil {
+				operationErrors <- err
+				return
+			}
+			if !res.Created {
+				operationErrors <- fmt.Errorf("writer %d did not create episode", i)
+			}
+		}()
+		go func() {
+			defer workers.Done()
+			<-start
+			if _, err := service.PublishEpisodeSummary(ctx, madeleine.PublishEpisodeRequest{
+				EpisodeID: pendingEpisodeIDs[i],
+				L1:        fmt.Sprintf("Published agent %d", i),
+				L2:        "Concurrent publication test",
+			}); err != nil {
 				operationErrors <- err
 			}
 		}()
 	}
+
+	workers.Add(2)
+	for range 2 {
+		go func() {
+			defer workers.Done()
+			<-start
+			if _, err := service.ReconcileRepository(ctx, madeleine.ReconcileRepositoryRequest{
+				RepositoryRoot: repo,
+				BatchLimit:     25,
+			}); err != nil {
+				operationErrors <- err
+			}
+		}()
+	}
+
 	close(start)
 	workers.Wait()
 	close(operationErrors)
 	for err := range operationErrors {
 		t.Errorf("concurrent operation: %v", err)
 	}
-	if t.Failed() {
-		return
-	}
-
-	for index, capture := range writerCaptures {
-		path := fmt.Sprintf("writer/%03d/%03d.go", index, 9)
-		draft, err := service.SealCapture(ctx, madeleine.SealCaptureRequest{
-			CaptureID:  capture.ID,
-			EndCursor:  "end",
-			Transcript: transcriptForPath(path),
-		})
-		if err != nil {
-			t.Fatalf("seal writer %d: %v", index, err)
-		}
-		if len(draft.Paths) != 10 {
-			t.Errorf("writer %d retained %d paths, want 10", index, len(draft.Paths))
-		}
-	}
 }
 
-func BenchmarkConcurrentAgents(b *testing.B) {
-	for _, agents := range []int{1, 10, 100, 500} {
-		b.Run(fmt.Sprintf("agents-%d", agents), func(b *testing.B) {
-			benchmarkConcurrentAgents(b, agents)
-		})
-	}
-}
-
-func benchmarkConcurrentAgents(b *testing.B, agents int) {
-	ctx := context.Background()
-	repository := newGitRepository(b)
-	service, err := madeleine.Open(ctx, madeleine.Options{Home: b.TempDir()})
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer service.Close()
-
-	b.ResetTimer()
-	for iteration := 0; iteration < b.N; iteration++ {
-		captures := make([]madeleine.Capture, agents)
-		for index := range agents {
-			captures[index] = startCapture(
-				b,
-				ctx,
-				service,
-				repository,
-				fmt.Sprintf("benchmark-%d-%d", iteration, index),
-			)
-		}
-		var workers sync.WaitGroup
-		workers.Add(agents)
-		for index, capture := range captures {
-			go func() {
-				defer workers.Done()
-				path := fmt.Sprintf("benchmark/%d/%d.go", iteration, index)
-				if err := service.RecordWrite(ctx, madeleine.RecordWriteRequest{
-					CaptureID: capture.ID,
-					Path:      path,
-				}); err != nil {
-					b.Error(err)
-					return
-				}
-				draft, err := service.SealCapture(ctx, madeleine.SealCaptureRequest{
-					CaptureID:  capture.ID,
-					EndCursor:  "end",
-					Transcript: transcriptForPath(path),
-				})
-				if err != nil {
-					b.Error(err)
-					return
-				}
-				if _, err := service.PublishEpisode(ctx, madeleine.PublishEpisodeRequest{
-					CaptureID:       draft.CaptureID,
-					L1:              "Benchmark publication",
-					L2:              "Concurrent benchmark publication",
-					CompactEvidence: "benchmark evidence",
-				}); err != nil {
-					b.Error(err)
-					return
-				}
-				contexts, err := service.ContextForPaths(ctx, madeleine.ContextRequest{
-					RepositoryRoot: repository,
-					Paths:          []string{path},
-				})
-				if err != nil {
-					b.Error(err)
-					return
-				}
-				if len(contexts) != 1 || len(contexts[0].Episodes) != 1 {
-					b.Errorf("agent %d returned incomplete context", index)
-				}
-			}()
-		}
-		workers.Wait()
-	}
-}
-
-func publishEpisode(
-	t testing.TB,
-	ctx context.Context,
-	service *madeleine.Service,
-	repository, externalID, path string,
-) {
-	t.Helper()
-	capture := startCapture(t, ctx, service, repository, externalID)
-	if err := service.RecordWrite(ctx, madeleine.RecordWriteRequest{
-		CaptureID: capture.ID,
-		Path:      path,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	draft, err := service.SealCapture(ctx, madeleine.SealCaptureRequest{
-		CaptureID:  capture.ID,
-		EndCursor:  "end",
-		Transcript: transcriptForPath(path),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.PublishEpisode(ctx, madeleine.PublishEpisodeRequest{
-		CaptureID:       draft.CaptureID,
-		L1:              "Reader fixture",
-		L2:              "Published before concurrent lookup",
-		CompactEvidence: "reader evidence",
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func startCapture(
-	t testing.TB,
-	ctx context.Context,
-	service *madeleine.Service,
-	repository, externalID string,
-) madeleine.Capture {
-	t.Helper()
-	capture, err := service.StartCapture(ctx, madeleine.StartCaptureRequest{
-		RepositoryRoot: repository,
-		ConversationKey: madeleine.ConversationKey{
-			Harness:    madeleine.HarnessPi,
-			ExternalID: externalID,
-		},
-		StartCursor: "start",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return capture
-}
-
-func transcriptForPath(path string) *madeleine.TranscriptInput {
-	return &madeleine.TranscriptInput{
-		FormatVersion: 1,
-		Entries: []madeleine.TranscriptEntry{{
-			Kind:      madeleine.TranscriptEntryMutation,
-			Operation: "write",
-			Path:      path,
-			Status:    "success",
-		}},
+func sampleEntries(path string) []madeleine.TranscriptEntry {
+	return []madeleine.TranscriptEntry{
+		{Kind: madeleine.TranscriptEntryUser, Text: "Update " + path},
+		{Kind: madeleine.TranscriptEntryAssistant, Text: "Applied deterministic update for " + path},
+		{Kind: madeleine.TranscriptEntryMutation, Operation: "write", Path: path, Status: "success"},
 	}
 }
 
 func newGitRepository(t testing.TB) string {
 	t.Helper()
 	repository := t.TempDir()
-	command := exec.Command("git", "init")
-	command.Dir = repository
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, output)
+	runGit(t, repository, "init", "-b", "main")
+	runGit(t, repository, "config", "user.email", "test@example.com")
+	runGit(t, repository, "config", "user.name", "Test User")
+	output := runGit(t, repository, "rev-parse", "--show-toplevel")
+	return filepath.Clean(strings.TrimSpace(output))
+}
+
+func writeTestFile(t testing.TB, repo, relPath, contents string) {
+	t.Helper()
+	full := filepath.Join(repo, filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	command = exec.Command("git", "rev-parse", "--show-toplevel")
-	command.Dir = repository
-	output, err := command.Output()
+	if err := os.WriteFile(full, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func commitAll(t testing.TB, repo, message string) string {
+	t.Helper()
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", message)
+	return strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
+}
+
+func runGit(t testing.TB, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("git root: %v", err)
+		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
-	return filepath.Clean(strings.TrimSuffix(string(output), "\n"))
+	return string(out)
 }

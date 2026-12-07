@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -131,6 +132,11 @@ func checkRepository(ctx context.Context, service *madeleine.Service, repository
 		return check
 	}
 	if _, err := service.ResolveRepository(ctx, repositoryPath); err != nil {
+		if errors.Is(err, madeleine.ErrNotGitRepository) {
+			check.OK = true
+			check.Detail = "workspace mode (not a Git repository)"
+			return check
+		}
 		check.Detail = rpc.OperationErrorMessage(err)
 		return check
 	}

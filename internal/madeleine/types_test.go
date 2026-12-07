@@ -18,7 +18,6 @@ func TestGeneratedIDsAreUUIDv7(t *testing.T) {
 	}{
 		{"repository", func() (string, error) { value, err := newRepositoryID(); return string(value), err }},
 		{"conversation", func() (string, error) { value, err := newConversationID(); return string(value), err }},
-		{"capture", func() (string, error) { value, err := newCaptureID(); return string(value), err }},
 		{"episode", func() (string, error) { value, err := newEpisodeID(); return string(value), err }},
 	}
 
@@ -60,19 +59,13 @@ func TestPublicTimestampJSONUsesUTCRFC3339Nano(t *testing.T) {
 func TestDomainConstants(t *testing.T) {
 	t.Parallel()
 
-	if HarnessPi != "pi" {
-		t.Fatalf("HarnessPi = %q, want pi", HarnessPi)
+	if HarnessPi != "pi" || HarnessAGY != "agy" {
+		t.Fatalf("harnesses = %q, %q", HarnessPi, HarnessAGY)
 	}
-	got := []CaptureStatus{
-		CaptureStatusOpen,
-		CaptureStatusPendingSummary,
-		CaptureStatusFinalized,
-		CaptureStatusAbandoned,
+	if SummaryStatusPending != "pending" || SummaryStatusPublished != "published" {
+		t.Fatalf("summary statuses = %q, %q", SummaryStatusPending, SummaryStatusPublished)
 	}
-	want := []CaptureStatus{"open", "pending_summary", "finalized", "abandoned"}
-	for index := range want {
-		if got[index] != want[index] {
-			t.Errorf("status %d = %q, want %q", index, got[index], want[index])
-		}
+	if ScopeLanded != "landed" || ScopeBranch != "branch" || ScopeSession != "session" {
+		t.Fatalf("scopes = %q, %q, %q", ScopeLanded, ScopeBranch, ScopeSession)
 	}
 }

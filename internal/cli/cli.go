@@ -53,6 +53,10 @@ func run(
 		return rpcExitCode(outcome)
 	case "doctor":
 		return runDoctor(ctx, args[1:], output, diagnostics, home, build)
+	case "status":
+		return runStatus(ctx, args[1:], output, diagnostics, home)
+	case "mcp":
+		return runMCP(ctx, args[1:], input, output, diagnostics, home, build)
 	default:
 		return invalidInvocation(diagnostics, fmt.Sprintf("unknown command %q", args[0]))
 	}

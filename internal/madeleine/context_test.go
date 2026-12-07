@@ -2,220 +2,223 @@ package madeleine
 
 import (
 	"context"
-	"errors"
-	"path/filepath"
-	"reflect"
-	"sort"
 	"testing"
 	"time"
 )
 
-func TestContextForPathsDeduplicatesAndLimitsNewestEpisodes(t *testing.T) {
-	t.Parallel()
+func TestThreeTierVisibilityAntiEchoAndPendingFallback(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestGitRepository(t, "https://github.com/acme/tiers.git")
+	writeRepoFile(t, repo, "app.go", "package app // base\n")
+	baseSHA := commitRepo(t, repo, "base", "2026-01-01T00:00:00Z")
+	setOriginHead(t, repo, "main", baseSHA)
 
-	store := openTestStore(t, t.TempDir())
-	defer store.Close()
-	root := newTestGitRepository(t, "")
-	endedAt := []string{
-		"2026-01-01T00:00:00Z",
-		"2026-01-02T00:00:00Z",
-		"2026-01-03T00:00:00Z",
-		"2026-01-04T00:00:00Z",
-		"2026-01-05T00:00:00Z",
-		"2026-01-06T00:00:00Z",
-		"2026-01-06T00:00:00Z",
-	}
-	episodes := make([]Episode, len(endedAt))
-	for index, timestamp := range endedAt {
-		paths := []string{"src/target.go"}
-		if index == 5 {
-			paths = append(paths, "src/other.go")
-		}
-		episodes[index] = publishTestEpisodeAt(t, store, root, timestamp, paths...)
-	}
-	otherEpisode := publishTestEpisodeAt(t, store, root, "2026-01-07T00:00:00Z", "src/other.go")
-
-	repository, err := store.ResolveRepository(context.Background(), root)
+	service, err := Open(ctx, Options{Home: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	contexts, err := store.ContextForPaths(context.Background(), ContextRequest{
-		RepositoryRoot: root,
-		Paths: []string{
-			"src/generated/../target.go",
-			filepath.Join(repository.WorktreeRoot, "src", "target.go"),
-			"src/other.go",
-			"src/missing.go",
-		},
+	defer service.Close()
+
+	convA := ConversationKey{Harness: HarnessPi, ExternalID: "conv-A"}
+	convB := ConversationKey{Harness: HarnessPi, ExternalID: "conv-B"}
+
+	// Tier 1: Uncommitted Episode in convA at epoch 0.
+	epTier1, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+		ConversationKey: convA,
+		BoundaryCursor:  "compact-1",
+		Entries:         sampleEntries("Pre-compaction draft using token bucket limiter."),
+		Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "app.go"}},
+		EndedAt:         time.Date(2026, 1, 2, 1, 0, 0, 0, time.UTC),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := contextPaths(contexts); !reflect.DeepEqual(got, []string{"src/target.go", "src/other.go", "src/missing.go"}) {
-		t.Fatalf("context paths = %v", got)
-	}
-	if contexts[2].Episodes == nil || len(contexts[2].Episodes) != 0 {
-		t.Fatalf("missing path Episodes = %#v, want non-nil empty slice", contexts[2].Episodes)
-	}
 
-	wantTarget := append([]Episode(nil), episodes...)
-	sort.Slice(wantTarget, func(i, j int) bool {
-		if wantTarget[i].EndedAt.Equal(wantTarget[j].EndedAt) {
-			return wantTarget[i].ID > wantTarget[j].ID
-		}
-		return wantTarget[i].EndedAt.After(wantTarget[j].EndedAt)
-	})
-	wantTarget = wantTarget[:maxEpisodesPerPath]
-	wantTargetIDs := episodeIDs(wantTarget)
-	if got := summaryIDs(contexts[0].Episodes); !reflect.DeepEqual(got, wantTargetIDs) {
-		t.Fatalf("target Episode IDs = %v, want %v", got, wantTargetIDs)
-	}
-	for index, summary := range contexts[0].Episodes {
-		want := wantTarget[index]
-		if summary.L1 != want.L1 || summary.Harness != want.Harness || !summary.EndedAt.Equal(want.EndedAt) {
-			t.Errorf("target summary %d = %#v, want Episode %#v", index, summary, want)
-		}
-	}
-	if got := summaryIDs(contexts[1].Episodes); !reflect.DeepEqual(got, []EpisodeID{otherEpisode.ID, episodes[5].ID}) {
-		t.Fatalf("other Episode IDs = %v", got)
-	}
-}
-
-func TestContextForPathsUsesExactRepositoryPaths(t *testing.T) {
-	t.Parallel()
-
-	store := openTestStore(t, t.TempDir())
-	defer store.Close()
-	root := newTestGitRepository(t, "")
-	exact := publishTestEpisodeAt(t, store, root, "2026-02-01T00:00:00Z", "src/file.go")
-	publishTestEpisodeAt(t, store, root, "2026-02-02T00:00:00Z", "src/file.go.bak")
-	publishTestEpisodeAt(t, store, root, "2026-02-03T00:00:00Z", "src/file.go/child")
-	otherRoot := newTestGitRepository(t, "")
-	publishTestEpisodeAt(t, store, otherRoot, "2026-02-04T00:00:00Z", "src/file.go")
-
-	contexts, err := store.ContextForPaths(context.Background(), ContextRequest{
-		RepositoryRoot: root,
-		Paths:          []string{"src/file.go"},
+	// Hidden in convA's own current epoch 0 (anti-echo).
+	ctxSameEpoch, err := service.ContextForPaths(ctx, ContextRequest{
+		RepositoryRoot:  repo,
+		Paths:           []string{"app.go"},
+		ConversationKey: &convA,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(contexts) != 1 || !reflect.DeepEqual(summaryIDs(contexts[0].Episodes), []EpisodeID{exact.ID}) {
-		t.Fatalf("exact context = %#v", contexts)
+	if len(ctxSameEpoch[0].Episodes) != 0 {
+		t.Fatalf("same-epoch Tier 1 should be hidden by anti-echo, got %#v", ctxSameEpoch[0].Episodes)
 	}
 
-	empty, err := store.ContextForPaths(context.Background(), ContextRequest{RepositoryRoot: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if empty == nil || len(empty) != 0 {
-		t.Fatalf("empty request = %#v, want non-nil empty slice", empty)
-	}
-	if _, err := store.ContextForPaths(context.Background(), ContextRequest{
-		RepositoryRoot: root, Paths: []string{"../outside.go"},
-	}); !errors.Is(err, ErrOutsideRepository) {
-		t.Fatalf("outside path error = %v, want ErrOutsideRepository", err)
-	}
-}
-
-func TestGetEpisodeReturnsRepositoryScopedDetail(t *testing.T) {
-	t.Parallel()
-
-	store := openTestStore(t, t.TempDir())
-	defer store.Close()
-	root := newTestGitRepository(t, "")
-	episode := publishTestEpisodeAt(t, store, root, "2026-03-01T00:00:00Z", "z.go", "a.go")
-
-	detail, err := store.GetEpisode(context.Background(), EpisodeRequest{
-		RepositoryRoot: root, EpisodeID: episode.ID,
+	// Hidden from another conversation convB.
+	ctxOtherConv, err := service.ContextForPaths(ctx, ContextRequest{
+		RepositoryRoot:  repo,
+		Paths:           []string{"app.go"},
+		ConversationKey: &convB,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if detail.EpisodeID != episode.ID || detail.ConversationID != episode.ConversationID || detail.ConversationKey != episode.ConversationKey {
-		t.Fatalf("Episode detail identity = %#v", detail)
-	}
-	if detail.Harness != episode.Harness || detail.L1 != episode.L1 || detail.L2 != episode.L2 {
-		t.Fatalf("Episode detail summaries = %#v", detail)
-	}
-	if detail.TranscriptID != episode.TranscriptID {
-		t.Fatalf("Episode detail Transcript ID = %q, want %q", detail.TranscriptID, episode.TranscriptID)
-	}
-	if !detail.StartedAt.Equal(episode.StartedAt) || !detail.EndedAt.Equal(episode.EndedAt) {
-		t.Fatalf("Episode detail times = %#v", detail)
-	}
-	if !reflect.DeepEqual(detail.Paths, []string{"a.go", "z.go"}) {
-		t.Fatalf("Episode detail paths = %v", detail.Paths)
+	if len(ctxOtherConv[0].Episodes) != 0 {
+		t.Fatalf("Tier 1 must be hidden from other conversations, got %#v", ctxOtherConv[0].Episodes)
 	}
 
-	otherRoot := newTestGitRepository(t, "")
-	if _, err := store.GetEpisode(context.Background(), EpisodeRequest{
-		RepositoryRoot: otherRoot, EpisodeID: episode.ID,
-	}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("cross-Repository detail error = %v, want ErrNotFound", err)
+	// After BumpCompactionEpoch on convA, Tier 1 is immediately visible to convA!
+	bumped, err := service.BumpCompactionEpoch(ctx, BumpCompactionRequest{ConversationKey: convA})
+	if err != nil || bumped.CompactionEpoch != 1 {
+		t.Fatalf("BumpCompactionEpoch = %#v, %v", bumped, err)
 	}
-	if _, err := store.GetEpisode(context.Background(), EpisodeRequest{
-		RepositoryRoot: root, EpisodeID: "missing",
-	}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("missing detail error = %v, want ErrNotFound", err)
-	}
-	for _, request := range []EpisodeRequest{
-		{EpisodeID: episode.ID},
-		{RepositoryRoot: root},
-	} {
-		if _, err := store.GetEpisode(context.Background(), request); !errors.Is(err, ErrInvalidState) {
-			t.Errorf("incomplete detail request %#v error = %v, want ErrInvalidState", request, err)
-		}
-	}
-}
-
-func publishTestEpisodeAt(t *testing.T, store *testService, root, endedAt string, paths ...string) Episode {
-	t.Helper()
-	capture := sealTestCaptureWithPaths(t, store, root, "episode-"+endedAt+"-"+paths[0], paths...)
-	if _, err := store.db.Exec(
-		"UPDATE captures SET ended_at = ? WHERE id = ?", endedAt, capture.ID,
-	); err != nil {
-		t.Fatalf("set Capture end time: %v", err)
-	}
-	episode, err := store.PublishEpisode(context.Background(), PublishEpisodeRequest{
-		CaptureID:       capture.ID,
-		L1:              "Summary for " + endedAt,
-		L2:              "Detailed context for " + endedAt,
-		CompactEvidence: "Evidence for " + endedAt,
+	ctxPostCompact, err := service.ContextForPaths(ctx, ContextRequest{
+		RepositoryRoot:  repo,
+		Paths:           []string{"app.go"},
+		ConversationKey: &convA,
 	})
 	if err != nil {
-		t.Fatalf("PublishEpisode: %v", err)
+		t.Fatal(err)
 	}
-	wantEndedAt, err := time.Parse(time.RFC3339Nano, endedAt)
+	if len(ctxPostCompact[0].Episodes) != 1 ||
+		ctxPostCompact[0].Episodes[0].EpisodeID != epTier1.Episode.ID ||
+		ctxPostCompact[0].Episodes[0].Scope != ScopeSession ||
+		ctxPostCompact[0].Episodes[0].L1 != pendingFallbackNoCommits {
+		t.Fatalf("post-compact Tier 1 = %#v", ctxPostCompact[0].Episodes)
+	}
+
+	// Tier 2: Commit-before-compact on feature branch.
+	git(t, repo, "checkout", "-b", "feat/limiter")
+	writeRepoFile(t, repo, "app.go", "package app // limiter\n")
+	branchSHA := commitRepo(t, repo, "feat: add token bucket limiter", "2026-01-02T02:00:00Z")
+
+	epTier2, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+		ConversationKey: convA,
+		BoundaryCursor:  "commit-1",
+		Entries:         sampleEntries("Implemented token bucket limiter to smooth bursty webhooks."),
+		Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "app.go", BaseSHA: baseSHA}},
+		Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: branchSHA}},
+		EndedAt:         time.Date(2026, 1, 2, 2, 0, 0, 0, time.UTC),
+	})
 	if err != nil {
-		t.Fatalf("parse fixture time: %v", err)
+		t.Fatal(err)
 	}
-	if !episode.EndedAt.Equal(wantEndedAt) {
-		t.Fatalf("Episode ended at %v, want %v", episode.EndedAt, wantEndedAt)
+	// Retroactive linking graduated epTier1 to branchSHA as well!
+	if epTier2.LinkedEpisodes != 1 {
+		t.Fatalf("LinkedEpisodes = %d, want 1", epTier2.LinkedEpisodes)
 	}
-	return episode
-}
 
-func contextPaths(contexts []FileContext) []string {
-	paths := make([]string, len(contexts))
-	for index, context := range contexts {
-		paths[index] = context.Path
+	// Bump compaction epoch for commit-before-compact workflow:
+	if _, err := service.BumpCompactionEpoch(ctx, BumpCompactionRequest{ConversationKey: convA}); err != nil {
+		t.Fatal(err)
 	}
-	return paths
-}
 
-func summaryIDs(summaries []EpisodeSummary) []EpisodeID {
-	ids := make([]EpisodeID, len(summaries))
-	for index, summary := range summaries {
-		ids[index] = summary.EpisodeID
+	// Pending Episode read immediately after compaction returns commit-subject fallback.
+	ctxBranchPending, err := service.ContextForPaths(ctx, ContextRequest{
+		RepositoryRoot:  repo,
+		Paths:           []string{"app.go"},
+		ConversationKey: &convA,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	return ids
-}
+	if len(ctxBranchPending[0].Episodes) != 2 ||
+		ctxBranchPending[0].Episodes[0].EpisodeID != epTier2.Episode.ID ||
+		ctxBranchPending[0].Episodes[0].Scope != ScopeBranch ||
+		ctxBranchPending[0].Episodes[0].L1 != "feat: add token bucket limiter" {
+		t.Fatalf("pending branch fallback = %#v", ctxBranchPending[0].Episodes)
+	}
 
-func episodeIDs(episodes []Episode) []EpisodeID {
-	ids := make([]EpisodeID, len(episodes))
-	for index, episode := range episodes {
-		ids[index] = episode.ID
+	// Different conversation convB on the same feature branch ALSO sees Tier 2 Episodes.
+	ctxConvBOnBranch, err := service.ContextForPaths(ctx, ContextRequest{
+		RepositoryRoot:  repo,
+		Paths:           []string{"app.go"},
+		ConversationKey: &convB,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	return ids
+	if len(ctxConvBOnBranch[0].Episodes) != 2 {
+		t.Fatalf("convB on same branch = %#v, want 2 episodes", ctxConvBOnBranch[0].Episodes)
+	}
+
+	// Publish epTier2: L1 replaces commit-subject fallback.
+	if _, err := service.PublishEpisodeSummary(ctx, PublishEpisodeRequest{
+		EpisodeID: epTier2.Episode.ID,
+		L1:        "Smoothed webhook spikes with a token bucket limiter.",
+		L2:        "Detailed token bucket implementation brief.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctxPublished, err := service.ContextForPaths(ctx, ContextRequest{
+		RepositoryRoot:  repo,
+		Paths:           []string{"app.go"},
+		ConversationKey: &convB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctxPublished[0].Episodes[0].L1 != "Smoothed webhook spikes with a token bucket limiter." {
+		t.Fatalf("published L1 = %q", ctxPublished[0].Episodes[0].L1)
+	}
+
+	// SearchPath works on Tier 2 and finds matching turns + +/-1 neighbors.
+	searchRes, err := service.SearchPath(ctx, SearchPathRequest{
+		RepositoryRoot:  repo,
+		Path:            "app.go",
+		Query:           "bursty webhooks",
+		ConversationKey: &convB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(searchRes.Hits) != 1 || searchRes.Hits[0].EpisodeID != epTier2.Episode.ID || len(searchRes.Hits[0].Entries) != 3 {
+		t.Fatalf("SearchPath Tier 2 = %#v", searchRes)
+	}
+
+	// Switching to main hides unlanded branch episodes.
+	git(t, repo, "checkout", "main")
+	ctxOnMain, err := service.ContextForPaths(ctx, ContextRequest{
+		RepositoryRoot:  repo,
+		Paths:           []string{"app.go"},
+		ConversationKey: &convB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ctxOnMain[0].Episodes) != 0 {
+		t.Fatalf("main must not see unlanded branch episodes, got %#v", ctxOnMain[0].Episodes)
+	}
+
+	// Switching to a sibling branch also hides unlanded branch episodes.
+	git(t, repo, "checkout", "-b", "feat/unrelated")
+	ctxSibling, err := service.ContextForPaths(ctx, ContextRequest{
+		RepositoryRoot:  repo,
+		Paths:           []string{"app.go"},
+		ConversationKey: &convB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ctxSibling[0].Episodes) != 0 {
+		t.Fatalf("sibling branch must not see unlanded branch episodes, got %#v", ctxSibling[0].Episodes)
+	}
+
+	// Tier 3: Land branchSHA onto origin/main and reconcile.
+	git(t, repo, "checkout", "main")
+	setOriginHead(t, repo, "main", branchSHA)
+	rec, err := service.ReconcileRepository(ctx, ReconcileRepositoryRequest{RepositoryRoot: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Landed != 2 {
+		t.Fatalf("rec = %#v, want 2 landed commits", rec)
+	}
+
+	// Prove Tier 3 read runs ZERO git calls by clearing PATH completely!
+	t.Setenv("PATH", "")
+	ctxTier3, err := service.ContextForPaths(ctx, ContextRequest{
+		RepositoryRoot:  repo,
+		Paths:           []string{"app.go"},
+		ConversationKey: &convB,
+	})
+	if err != nil {
+		t.Fatalf("Tier 3 read with empty PATH (zero git calls) failed: %v", err)
+	}
+	if len(ctxTier3[0].Episodes) != 2 || ctxTier3[0].Episodes[0].Scope != ScopeLanded {
+		t.Fatalf("Tier 3 episodes = %#v", ctxTier3[0].Episodes)
+	}
 }

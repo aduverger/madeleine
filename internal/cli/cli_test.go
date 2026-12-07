@@ -33,7 +33,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestRunExitStatusesAndStreams(t *testing.T) {
-	build := BuildInfo{Version: "0.1.0", Commit: "unknown"}
+	build := BuildInfo{Version: "0.2.0", Commit: "unknown"}
 	home := t.TempDir()
 
 	tests := []struct {
@@ -46,7 +46,7 @@ func TestRunExitStatusesAndStreams(t *testing.T) {
 	}{
 		{
 			name: "version", args: []string{"version"}, wantStatus: exitSuccess,
-			wantStdout: "0.1.0\n",
+			wantStdout: "0.2.0\n",
 		},
 		{
 			name: "missing command", wantStatus: exitInvalidInvocation,
@@ -57,13 +57,26 @@ func TestRunExitStatusesAndStreams(t *testing.T) {
 			wantStderr: "rpc requires exactly one method",
 		},
 		{
-			name: "invalid protocol", args: []string{"rpc", "capture.get"}, input: `{}`,
+			name: "invalid protocol", args: []string{"rpc", "episode.get"}, input: `{}`,
 			wantStatus: exitInvalidInvocation, wantStdout: `"code":"unsupported_protocol"`,
 		},
 		{
-			name: "operation error", args: []string{"rpc", "capture.get"},
-			input:      `{"protocol_version":1,"params":{"capture_id":"missing"}}`,
+			name: "operation error", args: []string{"rpc", "episode.get"},
+			input:      `{"protocol_version":2,"params":{"episode_id":"missing"}}`,
 			wantStatus: exitOperationFailure, wantStdout: `"code":"not_found"`,
+		},
+		{
+			name: "status human", args: []string{"status"}, wantStatus: exitSuccess,
+			wantStdout: "episodes: 0 published, 0 pending",
+		},
+		{
+			name: "status json", args: []string{"status", "--json"}, wantStatus: exitSuccess,
+			wantStdout: `"protocol_version":2,"ok":true`,
+		},
+		{
+			name: "mcp initialize", args: []string{"mcp"},
+			input:      `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}` + "\n",
+			wantStatus: exitSuccess, wantStdout: `"name":"madeleine"`,
 		},
 	}
 	for _, test := range tests {
@@ -72,7 +85,7 @@ func TestRunExitStatusesAndStreams(t *testing.T) {
 			status := run(context.Background(), test.args, strings.NewReader(test.input),
 				&stdout, &stderr, home, build)
 			if status != test.wantStatus {
-				t.Fatalf("status = %d, want %d", status, test.wantStatus)
+				t.Fatalf("status = %d, want %d (stdout=%q stderr=%q)", status, test.wantStatus, stdout.String(), stderr.String())
 			}
 			if test.wantStdout == "" && stdout.Len() != 0 {
 				t.Fatalf("stdout = %q, want empty", stdout.String())
@@ -94,7 +107,7 @@ func TestConcurrentCLIProcessesShareHome(t *testing.T) {
 	repository := initializeCLIRepository(t, filepath.Join(t.TempDir(), "repository with spaces"))
 	home := filepath.Join(t.TempDir(), "home with spaces")
 	request, err := json.Marshal(map[string]any{
-		"protocol_version": 1,
+		"protocol_version": 2,
 		"params": map[string]any{
 			"repository_root": repository,
 			"paths":           []string{"initial file.txt"},
@@ -148,8 +161,8 @@ func TestCLIReadOnlyHome(t *testing.T) {
 		t.Skip("permissions do not make the test directory read-only")
 	}
 
-	request := []byte(`{"protocol_version":1,"params":{"capture_id":"missing"}}`)
-	stdout, stderr, status := runCLI(home, request, "rpc", "capture.get")
+	request := []byte(`{"protocol_version":2,"params":{"episode_id":"missing"}}`)
+	stdout, stderr, status := runCLI(home, request, "rpc", "episode.get")
 	if status != exitOperationFailure || stderr != "" {
 		t.Fatalf("status = %d, stdout = %q, stderr = %q", status, stdout, stderr)
 	}
@@ -171,11 +184,11 @@ func TestCLIDoctorHumanAndJSON(t *testing.T) {
 	}
 
 	stdout, stderr, status = runCLI(home, nil, "doctor", "--json", "--repo", t.TempDir())
-	if status != exitOperationFailure || stderr != "" {
-		t.Fatalf("JSON doctor: status = %d, stdout = %q, stderr = %q", status, stdout, stderr)
+	if status != exitSuccess || stderr != "" {
+		t.Fatalf("JSON doctor workspace mode: status = %d, stdout = %q, stderr = %q", status, stdout, stderr)
 	}
-	if !strings.Contains(stdout, `"protocol_version":1,"ok":true`) ||
-		!strings.Contains(stdout, `"name":"repository","ok":false`) {
+	if !strings.Contains(stdout, `"protocol_version":2,"ok":true`) ||
+		!strings.Contains(stdout, `"name":"repository","ok":true`) {
 		t.Fatalf("JSON doctor stdout = %q", stdout)
 	}
 }
@@ -217,7 +230,7 @@ func initializeCLIRepository(t *testing.T, directory string) string {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	runCLIGit(t, directory, "init")
+	runCLIGit(t, directory, "init", "-b", "main")
 	runCLIGit(t, directory, "config", "user.email", "test@example.com")
 	runCLIGit(t, directory, "config", "user.name", "Test User")
 	if err := os.WriteFile(filepath.Join(directory, "initial file.txt"), []byte("initial\n"), 0o600); err != nil {

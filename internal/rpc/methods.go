@@ -10,75 +10,62 @@ import (
 
 type methodHandler func(context.Context, *madeleine.Service, json.RawMessage) (any, error)
 
-type captureReference struct {
-	CaptureID madeleine.CaptureID `json:"capture_id"`
+type resolveRepositoryParams struct {
+	Path string `json:"path"`
 }
 
 var methodHandlers = map[string]methodHandler{
-	"capture.start":        startCapture,
-	"capture.get":          getCapture,
-	"capture.record_write": recordWrite,
-	"capture.list_pending": listPendingCaptures,
-	"capture.seal":         sealCapture,
-	"capture.abandon":      abandonCapture,
-	"episode.publish":      publishEpisode,
-	"context.for_paths":    contextForPaths,
-	"episode.get":          getEpisode,
-	"transcript.get":       getTranscript,
+	"repository.resolve":           resolveRepository,
+	"conversation.bump_compaction": bumpCompactionEpoch,
+	"episode.create":               createEpisode,
+	"episode.sync_rebases":         syncRebases,
+	"episode.list_pending":         listPendingEpisodes,
+	"episode.publish":              publishEpisode,
+	"repository.reconcile":         reconcileRepository,
+	"context.for_paths":            contextForPaths,
+	"episode.get":                  getEpisode,
+	"transcript.get":               getTranscript,
+	"path.search":                  searchPath,
 }
 
-func startCapture(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request madeleine.StartCaptureRequest
+func resolveRepository(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
+	var request resolveRepositoryParams
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.StartCapture(ctx, request)
+	return service.ResolveRepository(ctx, request.Path)
 }
 
-func getCapture(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request captureReference
+func bumpCompactionEpoch(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
+	var request madeleine.BumpCompactionRequest
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.GetCapture(ctx, request.CaptureID)
+	return service.BumpCompactionEpoch(ctx, request)
 }
 
-func recordWrite(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request madeleine.RecordWriteRequest
+func createEpisode(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
+	var request madeleine.CreateEpisodeRequest
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	if err := service.RecordWrite(ctx, request); err != nil {
-		return nil, err
-	}
-	return emptyResult{}, nil
+	return service.CreateEpisode(ctx, request)
 }
 
-func listPendingCaptures(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request madeleine.PendingCaptureQuery
+func syncRebases(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
+	var request madeleine.SyncRebasesRequest
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.ListPendingCaptures(ctx, request)
+	return service.SyncRebases(ctx, request)
 }
 
-func sealCapture(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request madeleine.SealCaptureRequest
+func listPendingEpisodes(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
+	var request madeleine.ListPendingRequest
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.SealCapture(ctx, request)
-}
-
-func abandonCapture(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request captureReference
-	if err := decodeParams(params, &request); err != nil {
-		return nil, err
-	}
-	if err := service.AbandonCapture(ctx, request.CaptureID); err != nil {
-		return nil, err
-	}
-	return emptyResult{}, nil
+	return service.ListPendingEpisodes(ctx, request)
 }
 
 func publishEpisode(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
@@ -86,7 +73,15 @@ func publishEpisode(ctx context.Context, service *madeleine.Service, params json
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.PublishEpisode(ctx, request)
+	return service.PublishEpisodeSummary(ctx, request)
+}
+
+func reconcileRepository(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
+	var request madeleine.ReconcileRepositoryRequest
+	if err := decodeParams(params, &request); err != nil {
+		return nil, err
+	}
+	return service.ReconcileRepository(ctx, request)
 }
 
 func contextForPaths(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
@@ -111,6 +106,14 @@ func getTranscript(ctx context.Context, service *madeleine.Service, params json.
 		return nil, err
 	}
 	return service.GetTranscript(ctx, request)
+}
+
+func searchPath(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
+	var request madeleine.SearchPathRequest
+	if err := decodeParams(params, &request); err != nil {
+		return nil, err
+	}
+	return service.SearchPath(ctx, request)
 }
 
 func decodeParams(params json.RawMessage, destination any) error {

@@ -1,0 +1,357 @@
+package mcp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+
+	"github.com/aduverger/madeleine/internal/madeleine"
+)
+
+const (
+	defaultProtocolVersion = "2025-03-26"
+	maxScannerTokenBytes   = 4 * 1024 * 1024
+)
+
+type Server struct {
+	service *madeleine.Service
+	version string
+	workDir string
+}
+
+func NewServer(service *madeleine.Service, version, workDir string) *Server {
+	if version == "" {
+		version = "dev"
+	}
+	return &Server{
+		service: service,
+		version: version,
+		workDir: workDir,
+	}
+}
+
+type jsonRPCRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type jsonRPCResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *jsonRPCError   `json:"error,omitempty"`
+}
+
+type jsonRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type initializeParams struct {
+	ProtocolVersion string `json:"protocolVersion"`
+}
+
+type toolDefinition struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+}
+
+type toolCallParams struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+type toolContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type toolCallResult struct {
+	Content []toolContent `json:"content"`
+	IsError bool          `json:"isError,omitempty"`
+}
+
+func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) error {
+	scanner := bufio.NewScanner(input)
+	scanner.Buffer(make([]byte, 64*1024), maxScannerTokenBytes)
+
+	encoder := json.NewEncoder(output)
+	encoder.SetEscapeHTML(false)
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+
+		var req jsonRPCRequest
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			if encErr := encoder.Encode(jsonRPCResponse{
+				JSONRPC: "2.0",
+				ID:      json.RawMessage("null"),
+				Error:   &jsonRPCError{Code: -32700, Message: "parse error"},
+			}); encErr != nil {
+				return encErr
+			}
+			continue
+		}
+
+		if len(req.ID) == 0 || string(req.ID) == "null" {
+			// Notification: do not emit a response.
+			continue
+		}
+
+		resp := s.handleRequest(ctx, req)
+		if err := encoder.Encode(resp); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
+}
+
+func (s *Server) handleRequest(ctx context.Context, req jsonRPCRequest) jsonRPCResponse {
+	if req.JSONRPC != "" && req.JSONRPC != "2.0" {
+		return errorResponse(req.ID, -32600, "invalid JSON-RPC version")
+	}
+
+	switch req.Method {
+	case "initialize":
+		return s.handleInitialize(req)
+	case "ping":
+		return successResponse(req.ID, map[string]any{})
+	case "tools/list":
+		return successResponse(req.ID, map[string]any{"tools": toolDefinitions()})
+	case "tools/call":
+		return s.handleToolCall(ctx, req)
+	default:
+		return errorResponse(req.ID, -32601, fmt.Sprintf("method %q not found", req.Method))
+	}
+}
+
+func (s *Server) handleInitialize(req jsonRPCRequest) jsonRPCResponse {
+	protocolVersion := defaultProtocolVersion
+	if len(req.Params) > 0 {
+		var params initializeParams
+		if err := json.Unmarshal(req.Params, &params); err == nil && params.ProtocolVersion != "" {
+			switch params.ProtocolVersion {
+			case "2024-11-05", "2025-03-26", "2025-06-18":
+				protocolVersion = params.ProtocolVersion
+			}
+		}
+	}
+	return successResponse(req.ID, map[string]any{
+		"protocolVersion": protocolVersion,
+		"capabilities": map[string]any{
+			"tools": map[string]any{},
+		},
+		"serverInfo": map[string]any{
+			"name":    "madeleine",
+			"version": s.version,
+		},
+	})
+}
+
+func (s *Server) handleToolCall(ctx context.Context, req jsonRPCRequest) jsonRPCResponse {
+	var params toolCallParams
+	if err := json.Unmarshal(req.Params, &params); err != nil || params.Name == "" {
+		return errorResponse(req.ID, -32602, "invalid tools/call parameters")
+	}
+
+	var result toolCallResult
+	switch params.Name {
+	case "madeleine_episode":
+		result = s.callEpisode(ctx, params.Arguments)
+	case "madeleine_transcript":
+		result = s.callTranscript(ctx, params.Arguments)
+	case "madeleine_search":
+		result = s.callSearch(ctx, params.Arguments)
+	default:
+		return errorResponse(req.ID, -32602, fmt.Sprintf("unknown tool %q", params.Name))
+	}
+	return successResponse(req.ID, result)
+}
+
+func (s *Server) callEpisode(ctx context.Context, rawArgs json.RawMessage) toolCallResult {
+	var args struct {
+		EpisodeID string `json:"episode_id"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.EpisodeID) == "" {
+		return toolError("episode_id is required")
+	}
+
+	detail, err := s.service.GetEpisode(ctx, madeleine.EpisodeRequest{
+		EpisodeID: madeleine.EpisodeID(strings.TrimSpace(args.EpisodeID)),
+	})
+	if err != nil {
+		return toolError(friendlyToolError(err))
+	}
+	return toolText(renderEpisodeDetail(detail))
+}
+
+func (s *Server) callTranscript(ctx context.Context, rawArgs json.RawMessage) toolCallResult {
+	var args struct {
+		EpisodeID string `json:"episode_id"`
+		Query     string `json:"query"`
+		Offset    int    `json:"offset"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.EpisodeID) == "" {
+		return toolError("episode_id is required")
+	}
+	if args.Offset < 0 {
+		return toolError("offset must be non-negative")
+	}
+
+	view, err := s.service.GetTranscript(ctx, madeleine.TranscriptRequest{
+		EpisodeID: madeleine.EpisodeID(strings.TrimSpace(args.EpisodeID)),
+		Query:     args.Query,
+		Offset:    args.Offset,
+	})
+	if err != nil {
+		return toolError(friendlyToolError(err))
+	}
+	return toolText(renderTranscriptView(view))
+}
+
+func (s *Server) callSearch(ctx context.Context, rawArgs json.RawMessage) toolCallResult {
+	var args struct {
+		Path           string `json:"path"`
+		Query          string `json:"query"`
+		RepositoryRoot string `json:"repository_root"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil ||
+		strings.TrimSpace(args.Path) == "" ||
+		strings.TrimSpace(args.Query) == "" {
+		return toolError("path and query are required")
+	}
+
+	targetPath := strings.TrimSpace(args.Path)
+	repoRoot := strings.TrimSpace(args.RepositoryRoot)
+	if repoRoot == "" && !filepath.IsAbs(targetPath) && s.workDir != "" {
+		targetPath = filepath.Join(s.workDir, targetPath)
+	}
+
+	result, err := s.service.SearchPath(ctx, madeleine.SearchPathRequest{
+		RepositoryRoot: repoRoot,
+		Path:           targetPath,
+		Query:          args.Query,
+	})
+	if err != nil {
+		return toolError(friendlyToolError(err))
+	}
+	return toolText(renderSearchPathResult(result))
+}
+
+func toolDefinitions() []toolDefinition {
+	return []toolDefinition{
+		{
+			Name:        "madeleine_episode",
+			Description: "Fetch the L2 implementation brief, commits, modified paths, and metadata for a Madeleine Episode ID.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"episode_id": map[string]any{
+						"type":        "string",
+						"description": "Episode ID returned in <madeleine-context>.",
+					},
+				},
+				"required":             []string{"episode_id"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "madeleine_transcript",
+			Description: "Read or FTS5-search the verbatim sanitized Transcript of a Madeleine Episode. Pass query to retrieve matching turns plus +/-1 neighbor context, or offset to page sequentially.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"episode_id": map[string]any{
+						"type":        "string",
+						"description": "Episode ID to inspect.",
+					},
+					"query": map[string]any{
+						"type":        "string",
+						"description": "Optional FTS5 search query within the Episode's transcript.",
+					},
+					"offset": map[string]any{
+						"type":        "integer",
+						"minimum":     0,
+						"description": "Optional entry offset for sequential paging when query is omitted.",
+					},
+				},
+				"required":             []string{"episode_id"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "madeleine_search",
+			Description: "Run an FTS5 search across all eligible Madeleine Episode transcripts that modified a specific file path.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path": map[string]any{
+						"type":        "string",
+						"description": "Absolute or repository-relative file path.",
+					},
+					"query": map[string]any{
+						"type":        "string",
+						"description": "Search terms to match inside eligible Episode transcripts.",
+					},
+					"repository_root": map[string]any{
+						"type":        "string",
+						"description": "Optional Git repository root when path is repository-relative.",
+					},
+				},
+				"required":             []string{"path", "query"},
+				"additionalProperties": false,
+			},
+		},
+	}
+}
+
+func successResponse(id json.RawMessage, result any) jsonRPCResponse {
+	return jsonRPCResponse{JSONRPC: "2.0", ID: id, Result: result}
+}
+
+func errorResponse(id json.RawMessage, code int, message string) jsonRPCResponse {
+	return jsonRPCResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Error:   &jsonRPCError{Code: code, Message: message},
+	}
+}
+
+func toolText(text string) toolCallResult {
+	return toolCallResult{
+		Content: []toolContent{{Type: "text", Text: text}},
+	}
+}
+
+func toolError(message string) toolCallResult {
+	return toolCallResult{
+		Content: []toolContent{{Type: "text", Text: message}},
+		IsError: true,
+	}
+}
+
+func friendlyToolError(err error) string {
+	switch {
+	case errors.Is(err, madeleine.ErrNotFound):
+		return "requested Madeleine episode was not found"
+	case errors.Is(err, madeleine.ErrNotGitRepository):
+		return "path is not inside a Git repository"
+	case errors.Is(err, madeleine.ErrOutsideRepository):
+		return "path is outside the repository"
+	case errors.Is(err, madeleine.ErrInvalidState):
+		return "invalid request parameters"
+	default:
+		return "failed to retrieve Madeleine memory"
+	}
+}
