@@ -39,6 +39,7 @@ export class WorkspaceTracker {
   private readonly worktrees = new Map<string, WorktreeInfo>();
   private readonly reconciledWorktrees = new Set<string>();
   private readonly touchedThisTurn = new Set<string>();
+  private readonly pendingTouchPaths = new Set<string>();
   private userBashDirty = false;
 
   constructor(
@@ -51,6 +52,7 @@ export class WorkspaceTracker {
     this.worktrees.clear();
     this.reconciledWorktrees.clear();
     this.touchedThisTurn.clear();
+    this.pendingTouchPaths.clear();
     this.userBashDirty = false;
   }
 
@@ -101,18 +103,16 @@ export class WorkspaceTracker {
     return info;
   }
 
-  markAllKnownTouched(): void {
+  markAllKnownTouched(extraPath?: string): void {
     for (const info of this.uniqueWorktrees()) {
       this.touchedThisTurn.add(info.worktreeRoot);
     }
+    if (extraPath) this.pendingTouchPaths.add(extraPath);
   }
 
   markUserBashDirty(cwd: string): void {
     this.userBashDirty = true;
-    this.markAllKnownTouched();
-    void this.findWorktreeRoot(cwd).then((root) => {
-      if (root) this.touchedThisTurn.add(root);
-    }).catch(() => undefined);
+    this.markAllKnownTouched(cwd);
   }
 
   consumeUserBashDirty(): boolean {
@@ -133,7 +133,9 @@ export class WorkspaceTracker {
     signal?: AbortSignal,
     reconcileSignal?: AbortSignal,
   ): Promise<Array<{ info: WorktreeInfo; oldHead?: string; newHead: string; commits: GitCommitDelta[] }>> {
-    for (const path of extraPaths) {
+    const queuedPaths = [...this.pendingTouchPaths, ...extraPaths];
+    this.pendingTouchPaths.clear();
+    for (const path of queuedPaths) {
       await this.markPathTouched(path, signal, reconcileSignal);
     }
 

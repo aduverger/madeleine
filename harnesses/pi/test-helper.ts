@@ -41,7 +41,10 @@ for await (const chunk of process.stdin) input += chunk;
 let request;
 if (input) request = JSON.parse(input);
 await appendFile(${JSON.stringify(requestsPath)}, JSON.stringify({ args, request }) + "\\n");
-const action = args[0] === "doctor" ? spec.doctor : args[0] === "status" ? spec.status : spec.methods?.[args[1]];
+let action;
+if (args[0] === "doctor") action = spec.doctor;
+else if (args[0] === "status") action = spec.status;
+else action = spec.methods?.[args[1]];
 if (!action) process.exit(2);
 const respond = () => {
   if (action.stderrBytes) process.stderr.write("e".repeat(action.stderrBytes));

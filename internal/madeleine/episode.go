@@ -172,20 +172,13 @@ func (s *Service) CreateEpisode(ctx context.Context, request CreateEpisodeReques
 				unlandedByRepo[c.repositoryID] = unlanded
 			}
 
-			for i := range unlanded {
-				if unlanded[i].CurrentSHA == c.sha {
-					continue
-				}
-				if commitMatchesFingerprint(unlanded[i], c.patchID, c.authorEmail, c.authorDate, c.subject) {
-					if err := transaction.UpdateCommitCurrentSHA(
-						ctx, unlanded[i].ID, c.sha, c.patchID, c.branch,
-					); err != nil {
-						return err
-					}
-					unlanded[i].CurrentSHA = c.sha
-					rebasedCommits++
-				}
+			matched, err := updateMatchingRebasedCommits(
+				ctx, transaction, unlanded, c.sha, c.patchID, c.authorEmail, c.authorDate, c.subject, c.branch,
+			)
+			if err != nil {
+				return err
 			}
+			rebasedCommits += matched
 
 			commitRecords = append(commitRecords, store.EpisodeCommitRecord{
 				RepositoryID: c.repositoryID,
@@ -284,34 +277,26 @@ func (s *Service) SyncRebases(ctx context.Context, request SyncRebasesRequest) (
 		return SyncRebasesResult{RepositoryID: repo.ID}, nil
 	}
 
+	// Read unlanded commits and optional conversation read-only before shelling out for patch IDs.
+	unlanded, err := s.database.ListUnlandedCommitsForRepo(ctx, string(repo.ID))
+	if err != nil {
+		return SyncRebasesResult{}, wrapError("sync rebases", request.RepositoryRoot, err)
+	}
 	var (
 		updatedCommits int
 		linkedEpisodes int
-		unlanded       []store.EpisodeCommitRecord
 		conversationID string
 	)
-
-	// Read unlanded commits and optional conversation before shelling out for patch IDs.
-	if err := s.database.WithTransaction(ctx, func(transaction *store.Tx) error {
-		var listErr error
-		unlanded, listErr = transaction.ListUnlandedCommitsForRepo(ctx, string(repo.ID))
-		if listErr != nil {
-			return listErr
+	if request.ConversationKey != nil && validateConversationKey(*request.ConversationKey) == nil {
+		conv, found, findErr := s.database.FindConversation(
+			ctx, string(request.ConversationKey.Harness), request.ConversationKey.ExternalID,
+		)
+		if findErr != nil {
+			return SyncRebasesResult{}, wrapError("sync rebases", request.RepositoryRoot, findErr)
 		}
-		if request.ConversationKey != nil && validateConversationKey(*request.ConversationKey) == nil {
-			conv, found, findErr := transaction.FindConversation(
-				ctx, string(request.ConversationKey.Harness), request.ConversationKey.ExternalID,
-			)
-			if findErr != nil {
-				return findErr
-			}
-			if found {
-				conversationID = conv.ID
-			}
+		if found {
+			conversationID = conv.ID
 		}
-		return nil
-	}); err != nil {
-		return SyncRebasesResult{}, wrapError("sync rebases", request.RepositoryRoot, err)
 	}
 
 	if len(unlanded) == 0 && conversationID == "" {
@@ -340,20 +325,13 @@ func (s *Service) SyncRebases(ctx context.Context, request SyncRebasesRequest) (
 
 		for _, c := range candidates {
 			patchID := patchIDBySHA[c.SHA]
-			for i := range currentUnlanded {
-				if currentUnlanded[i].CurrentSHA == c.SHA {
-					continue
-				}
-				if commitMatchesFingerprint(currentUnlanded[i], patchID, c.AuthorEmail, c.AuthorDate, c.Subject) {
-					if err := transaction.UpdateCommitCurrentSHA(
-						ctx, currentUnlanded[i].ID, c.SHA, patchID, branch,
-					); err != nil {
-						return err
-					}
-					currentUnlanded[i].CurrentSHA = c.SHA
-					updatedCommits++
-				}
+			matched, err := updateMatchingRebasedCommits(
+				ctx, transaction, currentUnlanded, c.SHA, patchID, c.AuthorEmail, c.AuthorDate, c.Subject, branch,
+			)
+			if err != nil {
+				return err
 			}
+			updatedCommits += matched
 
 			if conversationID != "" && len(changedBySHA[c.SHA]) > 0 {
 				uncommittedIDs, err := transaction.FindUncommittedEpisodeIDsForPaths(
@@ -879,6 +857,29 @@ func prepareEpisodeCommits(
 		})
 	}
 	return commits, nil
+}
+
+func updateMatchingRebasedCommits(
+	ctx context.Context,
+	transaction *store.Tx,
+	unlanded []store.EpisodeCommitRecord,
+	sha, patchID, authorEmail, authorDate, subject, branch string,
+) (int, error) {
+	matched := 0
+	for i := range unlanded {
+		if unlanded[i].CurrentSHA == sha {
+			continue
+		}
+		if !commitMatchesFingerprint(unlanded[i], patchID, authorEmail, authorDate, subject) {
+			continue
+		}
+		if err := transaction.UpdateCommitCurrentSHA(ctx, unlanded[i].ID, sha, patchID, branch); err != nil {
+			return matched, err
+		}
+		unlanded[i].CurrentSHA = sha
+		matched++
+	}
+	return matched, nil
 }
 
 func commitMatchesFingerprint(existing store.EpisodeCommitRecord, patchID, authorEmail, authorDate, subject string) bool {

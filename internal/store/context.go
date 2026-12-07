@@ -29,9 +29,7 @@ func (db *DB) LandedEpisodesForPaths(
 		args = append(args, excludeConversationID, excludeCompactionEpoch)
 	}
 
-	baseSelect := `
-		SELECT f.path, e.id, e.conversation_id, e.compaction_epoch, e.harness,
-		       e.summary_status, e.l1, e.ended_at
+	fromWhere := `
 		FROM episode_files f
 		JOIN episodes e ON e.id = f.episode_id
 		WHERE f.repository_id = ? AND f.landed = 1 AND f.path IN (` + placeholders(len(paths)) + `)` + antiEchoClause
@@ -45,10 +43,7 @@ func (db *DB) LandedEpisodesForPaths(
 				       ROW_NUMBER() OVER (
 				           PARTITION BY f.path
 				           ORDER BY e.ended_at DESC, e.id DESC
-				       ) AS position
-				FROM episode_files f
-				JOIN episodes e ON e.id = f.episode_id
-				WHERE f.repository_id = ? AND f.landed = 1 AND f.path IN (` + placeholders(len(paths)) + `)` + antiEchoClause + `
+				       ) AS position` + fromWhere + `
 			)
 			SELECT path, id, conversation_id, compaction_epoch, harness, summary_status, l1, ended_at
 			FROM ranked
@@ -56,7 +51,10 @@ func (db *DB) LandedEpisodesForPaths(
 			ORDER BY path ASC, ended_at DESC, id DESC`
 		args = append(args, limitPerPath)
 	} else {
-		query = baseSelect + " ORDER BY f.path ASC, e.ended_at DESC, e.id DESC"
+		query = `
+			SELECT f.path, e.id, e.conversation_id, e.compaction_epoch, e.harness,
+			       e.summary_status, e.l1, e.ended_at` + fromWhere + `
+			ORDER BY f.path ASC, e.ended_at DESC, e.id DESC`
 	}
 
 	return queryPathCandidates(ctx, db.db, true, query, args...)

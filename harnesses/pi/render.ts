@@ -40,11 +40,7 @@ export function renderEpisode(episode: EpisodeDetail): string {
   const commitLines = (episode.commits ?? []).map((commit) => {
     const label = commit.repository_label || commit.repository_id;
     const sha = commit.current_sha.slice(0, 12);
-    const suffix = commit.landed_sha
-      ? ` (landed: ${commit.landed_sha.slice(0, 12)})`
-      : commit.branch
-        ? ` (branch: ${commit.branch})`
-        : "";
+    const suffix = formatCommitSuffix(commit);
     return `- [${escapeText(label)}] ${escapeText(sha)} ${escapeText(commit.subject ?? "")}${escapeText(suffix)}`.trimEnd();
   });
 
@@ -211,6 +207,12 @@ function renderBoundedBlock(
     ].filter(Boolean).join("\n"),
     truncated: truncated.truncated,
   };
+}
+
+function formatCommitSuffix(commit: { landed_sha?: string; branch?: string }): string {
+  if (commit.landed_sha) return ` (landed: ${commit.landed_sha.slice(0, 12)})`;
+  if (commit.branch) return ` (branch: ${commit.branch})`;
+  return "";
 }
 
 function escapeAttribute(value: string): string {

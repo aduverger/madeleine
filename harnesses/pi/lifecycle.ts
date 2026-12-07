@@ -141,10 +141,7 @@ export class MadeleineLifecycle {
     }
 
     if (isBashToolResult(event)) {
-      this.workspace.markAllKnownTouched();
-      void this.workspace
-        .markPathTouched(ctx.cwd, this.workController.signal, this.workController.signal)
-        .catch(() => undefined);
+      this.workspace.markAllKnownTouched(ctx.cwd);
     }
     return undefined;
   }

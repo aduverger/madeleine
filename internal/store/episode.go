@@ -153,15 +153,19 @@ func (tx *Tx) FindUncommittedEpisodeIDsForPaths(
 	return episodeIDs, rows.Err()
 }
 
+const listUnlandedCommitsForRepoQuery = `
+	SELECT id, repository_id, episode_id, original_sha, current_sha, patch_id,
+	       author_email, author_date, subject, branch, landed_sha, last_checked_at, observed_at
+	FROM episode_commits
+	WHERE repository_id = ? AND landed_sha IS NULL
+	ORDER BY observed_at ASC, id ASC`
+
+func (db *DB) ListUnlandedCommitsForRepo(ctx context.Context, repositoryID string) ([]EpisodeCommitRecord, error) {
+	return queryEpisodeCommits(ctx, db.db, listUnlandedCommitsForRepoQuery, repositoryID)
+}
+
 func (tx *Tx) ListUnlandedCommitsForRepo(ctx context.Context, repositoryID string) ([]EpisodeCommitRecord, error) {
-	return queryEpisodeCommits(ctx, tx.tx, `
-		SELECT id, repository_id, episode_id, original_sha, current_sha, patch_id,
-		       author_email, author_date, subject, branch, landed_sha, last_checked_at, observed_at
-		FROM episode_commits
-		WHERE repository_id = ? AND landed_sha IS NULL
-		ORDER BY observed_at ASC, id ASC`,
-		repositoryID,
-	)
+	return queryEpisodeCommits(ctx, tx.tx, listUnlandedCommitsForRepoQuery, repositoryID)
 }
 
 func (db *DB) ListUnlandedCommitsBatch(ctx context.Context, repositoryID string, limit int) ([]EpisodeCommitRecord, error) {
