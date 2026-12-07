@@ -34,6 +34,7 @@ export type TranscriptEntry =
 
 export interface ExtractedBranchSlice {
   boundaryCursor: string;
+  entryIDs: string[];
   startedAt: string;
   endedAt: string;
   entries: TranscriptEntry[];
@@ -95,6 +96,7 @@ export function extractBranchSlice(
 
   return {
     boundaryCursor: endEntryID,
+    entryIDs: slice.map((entry) => entry.id),
     startedAt: firstTimestamp ?? lastTimestamp ?? now,
     endedAt: lastTimestamp ?? firstTimestamp ?? now,
     entries: projected,

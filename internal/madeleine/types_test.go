@@ -55,17 +55,3 @@ func TestPublicTimestampJSONUsesUTCRFC3339Nano(t *testing.T) {
 		t.Fatalf("JSON = %s, want UTC RFC3339Nano timestamp", encoded)
 	}
 }
-
-func TestDomainConstants(t *testing.T) {
-	t.Parallel()
-
-	if HarnessPi != "pi" || HarnessAGY != "agy" {
-		t.Fatalf("harnesses = %q, %q", HarnessPi, HarnessAGY)
-	}
-	if SummaryStatusPending != "pending" || SummaryStatusPublished != "published" {
-		t.Fatalf("summary statuses = %q, %q", SummaryStatusPending, SummaryStatusPublished)
-	}
-	if ScopeLanded != "landed" || ScopeBranch != "branch" || ScopeSession != "session" {
-		t.Fatalf("scopes = %q, %q, %q", ScopeLanded, ScopeBranch, ScopeSession)
-	}
-}

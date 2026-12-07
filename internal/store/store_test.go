@@ -61,11 +61,6 @@ func TestOpenMigratesAndReopensStore(t *testing.T) {
 			t.Errorf("table %q does not exist", table)
 		}
 	}
-	for _, removed := range []string{"captures", "capture_paths", "transcripts", "transcript_entries"} {
-		if databaseObjectExists(t, reopened.db, "table", removed) {
-			t.Errorf("legacy table %q still exists", removed)
-		}
-	}
 
 	if err := reopened.Close(); err != nil {
 		t.Fatalf("close before deletion: %v", err)

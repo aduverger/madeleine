@@ -2,6 +2,7 @@ package madeleine
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -220,5 +221,73 @@ func TestThreeTierVisibilityAntiEchoAndPendingFallback(t *testing.T) {
 	}
 	if len(ctxTier3[0].Episodes) != 2 || ctxTier3[0].Episodes[0].Scope != ScopeLanded {
 		t.Fatalf("Tier 3 episodes = %#v", ctxTier3[0].Episodes)
+	}
+}
+
+func TestContextForPathsCapsAtFiveNewestWhileSearchPathFindsOlderLandedEpisode(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	repo := newTestGitRepository(t, "")
+	writeRepoFile(t, repo, "hot.go", "package hot\n")
+	sha := commitRepo(t, repo, "feat: hot file", "2026-01-01T00:00:00Z")
+	setOriginHead(t, repo, "main", sha)
+
+	service, err := Open(ctx, Options{Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	baseTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ids := make([]EpisodeID, 7)
+	for i := range 7 {
+		note := fmt.Sprintf("ordinary change %d", i)
+		if i == 0 {
+			note = "oldest episode explains historic-quirk-token invariant"
+		}
+		res, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+			ConversationKey: ConversationKey{Harness: HarnessPi, ExternalID: fmt.Sprintf("conv-%d", i)},
+			BoundaryCursor:  "b1",
+			Entries:         sampleEntries(note),
+			Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "hot.go"}},
+			Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha}},
+			EndedAt:         baseTime.Add(time.Duration(i) * time.Hour),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = res.Episode.ID
+	}
+
+	if _, err := service.ReconcileRepository(ctx, ReconcileRepositoryRequest{RepositoryRoot: repo}); err != nil {
+		t.Fatal(err)
+	}
+
+	contexts, err := service.ContextForPaths(ctx, ContextRequest{
+		RepositoryRoot: repo,
+		Paths:          []string{"hot.go"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(contexts[0].Episodes) != 5 {
+		t.Fatalf("len(episodes) = %d, want 5", len(contexts[0].Episodes))
+	}
+	if contexts[0].Episodes[0].EpisodeID != ids[6] || contexts[0].Episodes[4].EpisodeID != ids[2] {
+		t.Fatalf("expected newest 5 episodes (6..2), got %#v", contexts[0].Episodes)
+	}
+
+	// SearchPath searches ALL eligible episodes, finding oldest episode 0 beyond the top-5 L1 cap.
+	search, err := service.SearchPath(ctx, SearchPathRequest{
+		RepositoryRoot: repo,
+		Path:           "hot.go",
+		Query:          "historic-quirk-token",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(search.Hits) != 1 || search.Hits[0].EpisodeID != ids[0] {
+		t.Fatalf("SearchPath hits = %#v, want oldest episode %s", search.Hits, ids[0])
 	}
 }

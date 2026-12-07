@@ -40,7 +40,7 @@ export class MadeleineLifecycle {
   private externalID = "";
   private turnStartedAtMs = 0;
   private workController = new AbortController();
-  private readonly boundaryCursors = new Set<string>();
+  private readonly persistedEntryIDs = new Set<string>();
   private readonly injectedEpisodeIDs = new Set<string>();
   private readonly summaryQueue: SummaryQueue;
 
@@ -86,7 +86,7 @@ export class MadeleineLifecycle {
     this.workController = new AbortController();
     this.summaryQueue.stop();
     this.workspace.reset();
-    this.boundaryCursors.clear();
+    this.persistedEntryIDs.clear();
     this.injectedEpisodeIDs.clear();
 
     this.externalID = ctx.sessionManager.getSessionFile()
@@ -170,7 +170,7 @@ export class MadeleineLifecycle {
         allEntries,
         event.compactionEntry.firstKeptEntryId,
       );
-      const slice = extractBranchSlice(allEntries, this.boundaryCursors, evictedLeafID);
+      const slice = extractBranchSlice(allEntries, this.persistedEntryIDs, evictedLeafID);
       if (slice && slice.mutatedPaths.length > 0) {
         const files = await this.resolveMutatedFiles(slice.mutatedPaths, ctx.cwd);
         if (files.length > 0) {
@@ -185,7 +185,7 @@ export class MadeleineLifecycle {
             },
             this.workController.signal,
           );
-          this.boundaryCursors.add(slice.boundaryCursor);
+          for (const id of slice.entryIDs) this.persistedEntryIDs.add(id);
           this.summaryQueue.enqueueDrain(ctx);
         }
       }
@@ -285,7 +285,7 @@ export class MadeleineLifecycle {
       }
 
       const leafID = ctx.sessionManager.getLeafId();
-      const slice = extractBranchSlice(ctx.sessionManager.getEntries(), this.boundaryCursors, leafID);
+      const slice = extractBranchSlice(ctx.sessionManager.getEntries(), this.persistedEntryIDs, leafID);
       const files = slice && slice.mutatedPaths.length > 0
         ? await this.resolveMutatedFiles(slice.mutatedPaths, ctx.cwd)
         : [];
@@ -303,7 +303,7 @@ export class MadeleineLifecycle {
           },
           this.workController.signal,
         );
-        this.boundaryCursors.add(slice.boundaryCursor);
+        for (const id of slice.entryIDs) this.persistedEntryIDs.add(id);
         this.summaryQueue.enqueueDrain(ctx);
         return;
       }

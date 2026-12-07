@@ -151,6 +151,51 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 	}
 }
 
+func TestMCPHandlesProtocolAndToolErrorsGracefully(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	service, err := madeleine.Open(ctx, madeleine.Options{Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	requests := []string{
+		`{not-json`,
+		`{"jsonrpc":"2.0","id":1,"method":"unknown/method"}`,
+		mustMarshalRPC(t, 2, "tools/call", map[string]any{"name": "unknown_tool", "arguments": map[string]any{}}),
+		mustMarshalRPC(t, 3, "tools/call", map[string]any{"name": "madeleine_episode", "arguments": map[string]any{"episode_id": "missing"}}),
+		`{"jsonrpc":"2.0","id":4,"method":"ping"}`,
+	}
+
+	var output bytes.Buffer
+	server := NewServer(service, "0.2.0", t.TempDir())
+	if err := server.Serve(ctx, strings.NewReader(strings.Join(requests, "\n")+"\n"), &output); err != nil {
+		t.Fatalf("Serve failed on invalid input: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("got %d responses, want 5:\n%s", len(lines), output.String())
+	}
+	if !strings.Contains(lines[0], `"code":-32700`) {
+		t.Fatalf("parse error response = %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `"code":-32601`) {
+		t.Fatalf("unknown method response = %s", lines[1])
+	}
+	if !strings.Contains(lines[2], `"code":-32602`) {
+		t.Fatalf("unknown tool response = %s", lines[2])
+	}
+	if !strings.Contains(lines[3], `"isError":true`) {
+		t.Fatalf("missing episode response = %s", lines[3])
+	}
+	if !strings.Contains(lines[4], `"id":4`) {
+		t.Fatalf("server did not stay healthy for subsequent ping: %s", lines[4])
+	}
+}
+
 func TestWrapBoundedXMLTruncatesBytesAndLinesSafely(t *testing.T) {
 	t.Parallel()
 
