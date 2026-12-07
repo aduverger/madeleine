@@ -98,7 +98,7 @@ func CheckHomeAccess(configuredHome string) error {
 }
 
 func prepareHome(configuredHome string) (string, error) {
-	home, err := resolveHome(configuredHome)
+	home, err := ResolveHome(configuredHome)
 	if err != nil {
 		return "", fmt.Errorf("resolve store home %q: %w", configuredHome, err)
 	}
@@ -108,7 +108,7 @@ func prepareHome(configuredHome string) (string, error) {
 	return home, nil
 }
 
-func resolveHome(configured string) (string, error) {
+func ResolveHome(configured string) (string, error) {
 	if configured != "" {
 		return filepath.Abs(configured)
 	}

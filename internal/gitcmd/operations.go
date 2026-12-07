@@ -18,10 +18,11 @@ const (
 )
 
 type CommitInfo struct {
-	SHA         string
-	AuthorEmail string
-	AuthorDate  string
-	Subject     string
+	SHA           string
+	AuthorEmail   string
+	AuthorDate    string
+	CommitterDate string
+	Subject       string
 }
 
 func HeadSHA(ctx context.Context, worktree string) (string, error) {
@@ -64,7 +65,7 @@ func OriginDefaultRef(ctx context.Context, worktree string) (string, string, err
 func CommitMetadata(ctx context.Context, worktree, sha string) (CommitInfo, error) {
 	out, err := Run(
 		ctx, "git", worktree,
-		[]string{"show", "--no-patch", "--format=%H%x1f%ae%x1f%aI%x1f%s", sha},
+		[]string{"show", "--no-patch", "--format=%H%x1f%ae%x1f%aI%x1f%cI%x1f%s", sha},
 		OperationTimeout,
 	)
 	if err != nil {
@@ -87,7 +88,7 @@ func CommitsBetween(ctx context.Context, worktree, oldRef, newRef string, limit 
 			"log",
 			"--no-merges",
 			"--max-count=" + strconv.Itoa(limit),
-			"--format=%H%x1f%ae%x1f%aI%x1f%s%x1e",
+			"--format=%H%x1f%ae%x1f%aI%x1f%cI%x1f%s%x1e",
 			revRange,
 		},
 		OperationTimeout,
@@ -300,15 +301,16 @@ func parseCommitRecords(raw string) ([]CommitInfo, error) {
 }
 
 func parseCommitLine(line string) (CommitInfo, error) {
-	parts := strings.SplitN(line, "\x1f", 4)
-	if len(parts) != 4 || parts[0] == "" {
+	parts := strings.SplitN(line, "\x1f", 5)
+	if len(parts) != 5 || parts[0] == "" {
 		return CommitInfo{}, fmt.Errorf("unexpected git commit format: %q", line)
 	}
 	return CommitInfo{
-		SHA:         parts[0],
-		AuthorEmail: parts[1],
-		AuthorDate:  parts[2],
-		Subject:     parts[3],
+		SHA:           parts[0],
+		AuthorEmail:   parts[1],
+		AuthorDate:    parts[2],
+		CommitterDate: parts[3],
+		Subject:       parts[4],
 	}, nil
 }
 

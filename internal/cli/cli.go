@@ -57,6 +57,12 @@ func run(
 		return runStatus(ctx, args[1:], output, diagnostics, home)
 	case "mcp":
 		return runMCP(ctx, args[1:], input, output, diagnostics, home, build)
+	case "hook":
+		return runHook(ctx, args[1:], input, output, diagnostics, home)
+	case "summarize":
+		return runSummarize(ctx, args[1:], diagnostics, home)
+	case "reconcile-bg":
+		return runReconcileBackground(ctx, args[1:], diagnostics, home)
 	default:
 		return invalidInvocation(diagnostics, fmt.Sprintf("unknown command %q", args[0]))
 	}
