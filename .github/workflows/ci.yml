@@ -25,7 +25,10 @@ jobs:
           node-version: 22.19.0
           cache: npm
           cache-dependency-path: harnesses/pi/package-lock.json
-      - run: make check
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2
+      - run: make fmt-check test vet build
       - run: npm ci
         working-directory: harnesses/pi
       - run: npm run pack:check

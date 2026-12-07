@@ -141,7 +141,7 @@ func sanitizeOperation(operation string) string {
 		return "command"
 	}
 	for _, value := range operation {
-		if !(unicode.IsLetter(value) || unicode.IsDigit(value) || value == '-') {
+		if !unicode.IsLetter(value) && !unicode.IsDigit(value) && value != '-' {
 			return "command"
 		}
 	}

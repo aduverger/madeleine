@@ -38,6 +38,7 @@ func (tx *Tx) InsertEpisodePaths(ctx context.Context, episodeID, repositoryID st
 			placeholders[index] = "(?, ?, ?)"
 			arguments = append(arguments, episodeID, repositoryID, path)
 		}
+		//nolint:gosec // parameterized placeholders only
 		if _, err := tx.tx.ExecContext(ctx, `
 			INSERT INTO episode_files(episode_id, repository_id, path) VALUES `+
 			strings.Join(placeholders, ", "), arguments...); err != nil {

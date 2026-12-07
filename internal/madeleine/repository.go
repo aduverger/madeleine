@@ -164,7 +164,7 @@ func canonicalGitPath(workingDirectory string, output []byte) (string, error) {
 	value := strings.TrimSuffix(string(output), "\n")
 	value = strings.TrimSuffix(value, "\r")
 	if value == "" {
-		return "", errors.New("Git returned an empty path")
+		return "", errors.New("git returned an empty path")
 	}
 	if !filepath.IsAbs(value) {
 		value = filepath.Join(workingDirectory, value)

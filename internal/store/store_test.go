@@ -318,6 +318,9 @@ func TestFailingMigrationRollsBackOnlyThatMigration(t *testing.T) {
 		}
 		versions = append(versions, version)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if len(versions) != 1 || versions[0] != 1 {
 		t.Fatalf("applied versions = %v, want [1]", versions)
 	}

@@ -286,13 +286,14 @@ func insertTestCapturePaths(t *testing.T, store *testService, captureID CaptureI
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer transaction.Rollback()
+	defer func() { _ = transaction.Rollback() }()
 	statement, err := transaction.Prepare(`
 		INSERT INTO capture_paths(capture_id, path, first_seen_at, last_seen_at)
 		VALUES (?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer statement.Close()
 	timestamp := utcTimestamp()
 	for _, path := range paths {
 		if _, err := statement.Exec(captureID, path, timestamp, timestamp); err != nil {

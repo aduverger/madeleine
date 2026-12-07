@@ -6,11 +6,13 @@ import (
 	"github.com/google/uuid"
 )
 
-type RepositoryID string
-type ConversationID string
-type CaptureID string
-type EpisodeID string
-type TranscriptID string
+type (
+	RepositoryID   string
+	ConversationID string
+	CaptureID      string
+	EpisodeID      string
+	TranscriptID   string
+)
 
 type Harness string
 

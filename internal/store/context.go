@@ -21,6 +21,7 @@ func (db *DB) EpisodeSummariesForPaths(
 	}
 	arguments = append(arguments, repositoryID, limit)
 
+	//nolint:gosec // parameterized placeholders only
 	query := `
 		WITH ranked_episodes AS (
 			SELECT files.path, episode.id, episode.ended_at, episode.harness, episode.l1,

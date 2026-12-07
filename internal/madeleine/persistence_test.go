@@ -243,7 +243,7 @@ func TestRepositoryResolutionAcrossShortLivedProcesses(t *testing.T) {
 			t.Fatalf("helper process: %v\n%s", result.err, result.output)
 		}
 		var processRepositoryID string
-		for _, line := range strings.Split(result.output, "\n") {
+		for line := range strings.SplitSeq(result.output, "\n") {
 			if _, value, found := strings.Cut(line, "repository-id="); found {
 				processRepositoryID = strings.TrimSpace(value)
 				break

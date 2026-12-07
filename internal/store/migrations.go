@@ -138,7 +138,7 @@ func withImmediateTransaction(ctx context.Context, db *sql.DB, operation func(*s
 	}
 	if err := operation(transaction); err != nil {
 		if rollbackErr := transaction.Rollback(); rollbackErr != nil {
-			return fmt.Errorf("%w; rollback: %v", err, rollbackErr)
+			return fmt.Errorf("%w; rollback: %w", err, rollbackErr)
 		}
 		return err
 	}

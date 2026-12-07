@@ -140,7 +140,7 @@ func TestCLIReadOnlyHome(t *testing.T) {
 	if err := os.Mkdir(home, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(home, 0o700)
+	defer func() { _ = os.Chmod(home, 0o700) }()
 	probe, err := os.Create(filepath.Join(home, "probe"))
 	if err == nil {
 		_ = probe.Close()
@@ -190,8 +190,7 @@ func runCLI(home string, input []byte, args ...string) (string, string, int) {
 	err := command.Run()
 	status := 0
 	if err != nil {
-		var exitError *exec.ExitError
-		if errors.As(err, &exitError) {
+		if exitError, ok := errors.AsType[*exec.ExitError](err); ok {
 			status = exitError.ExitCode()
 		} else {
 			status = -1
