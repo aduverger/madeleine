@@ -96,16 +96,9 @@ func RunSummarize(ctx context.Context, opts SummarizeOptions) (SummarizeResult, 
 	}
 	defer service.Close()
 
-	limit := opts.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	pending, err := service.ListPendingEpisodes(ctx, madeleine.ListPendingRequest{Limit: limit})
-	if err != nil {
-		return SummarizeResult{}, fmt.Errorf("list pending Episodes: %w", err)
-	}
-	if len(pending) == 0 {
-		return SummarizeResult{}, nil
+	batchLimit := opts.Limit
+	if batchLimit <= 0 {
+		batchLimit = 100
 	}
 
 	model := resolveSummaryModel(opts.Model)
@@ -119,31 +112,52 @@ func RunSummarize(ctx context.Context, opts SummarizeOptions) (SummarizeResult, 
 	}
 
 	var result SummarizeResult
-	for _, item := range pending {
-		if ctx.Err() != nil {
+	attempted := make(map[madeleine.EpisodeID]bool)
+	for ctx.Err() == nil {
+		pending, err := service.ListPendingEpisodes(ctx, madeleine.ListPendingRequest{Limit: batchLimit})
+		if err != nil {
+			return result, fmt.Errorf("list pending Episodes: %w", err)
+		}
+
+		progressed := false
+		for _, item := range pending {
+			if ctx.Err() != nil {
+				break
+			}
+			if opts.Limit > 0 && result.Attempted >= opts.Limit {
+				return result, nil
+			}
+			if attempted[item.Episode.ID] {
+				continue
+			}
+			attempted[item.Episode.ID] = true
+			progressed = true
+			result.Attempted++
+
+			prompt := buildSummaryPrompt(item.Episode, item.Entries)
+			summary, convID, callErr := invokeAGYSummarizer(ctx, binary, model, prompt, timeout)
+			if convID != "" && !opts.SkipCleanup {
+				cleanupPrintConversation(binary, convID)
+			}
+			if callErr != nil {
+				result.Failed++
+				continue
+			}
+
+			if _, pubErr := service.PublishEpisodeSummary(ctx, madeleine.PublishEpisodeRequest{
+				EpisodeID: item.Episode.ID,
+				L1:        summary.L1,
+				L2:        summary.L2,
+			}); pubErr != nil {
+				result.Failed++
+				continue
+			}
+			result.Published++
+		}
+
+		if !progressed {
 			break
 		}
-		result.Attempted++
-
-		prompt := buildSummaryPrompt(item.Episode, item.Entries)
-		summary, convID, callErr := invokeAGYSummarizer(ctx, binary, model, prompt, timeout)
-		if convID != "" && !opts.SkipCleanup {
-			cleanupPrintConversation(binary, convID)
-		}
-		if callErr != nil {
-			result.Failed++
-			continue
-		}
-
-		if _, pubErr := service.PublishEpisodeSummary(ctx, madeleine.PublishEpisodeRequest{
-			EpisodeID: item.Episode.ID,
-			L1:        summary.L1,
-			L2:        summary.L2,
-		}); pubErr != nil {
-			result.Failed++
-			continue
-		}
-		result.Published++
 	}
 
 	return result, nil

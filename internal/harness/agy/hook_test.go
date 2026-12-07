@@ -246,12 +246,15 @@ func TestHookConcurrentReadsInjectCombinedContextAndHydrateResume(t *testing.T) 
 		t.Fatalf("expected multi-path grouping headers, got:\n%s", postInv)
 	}
 
-	// Resuming "prior-conv" with fresh PLUGIN_DATA must hydrate LastStepIndex=12 from SQLite boundaries.
+	// Resuming "prior-conv" with fresh PLUGIN_DATA must hydrate LastStepIndex >= max(boundaries, LastCheckpointStep).
+	resumeTranscript := filepath.Join(t.TempDir(), "resume_transcript.jsonl")
+	writeTestFile(t, resumeTranscript, `{"step_index":20,"type":"CHECKPOINT","created_at":"2026-12-07T10:00:00Z","content":"# Resuming from a compaction"}`+"\n")
 	freshPluginData := t.TempDir()
 	invokeHookJSON(t, HookPayload{
 		HookEventName:  "SessionStart",
 		ConversationID: "prior-conv",
 		CWD:            repo,
+		TranscriptPath: resumeTranscript,
 	}, HookOptions{
 		Home:          home,
 		PluginData:    freshPluginData,
@@ -265,8 +268,117 @@ func TestHookConcurrentReadsInjectCombinedContextAndHydrateResume(t *testing.T) 
 	if err := json.Unmarshal(rawState, &hydrated); err != nil {
 		t.Fatalf("decode hydrated state: %v", err)
 	}
-	if hydrated.LastStepIndex != 12 {
-		t.Fatalf("hydrated LastStepIndex = %d, want 12", hydrated.LastStepIndex)
+	if hydrated.LastCheckpointStep != 20 || hydrated.LastStepIndex != 20 {
+		t.Fatalf("hydrated state = (LastCheckpointStep=%d, LastStepIndex=%d), want (20, 20)",
+			hydrated.LastCheckpointStep, hydrated.LastStepIndex)
+	}
+}
+
+func TestHookStopCapturesAmendAndErrorTermination(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	pluginData := t.TempDir()
+	repo := initTestGitRepo(t)
+
+	writeTestFile(t, filepath.Join(repo, "init.txt"), "init\n")
+	gitCommitAll(t, repo, "init")
+
+	transcriptPath := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+	opts := HookOptions{
+		Home:          home,
+		PluginData:    pluginData,
+		SpawnDetached: func(...string) {},
+	}
+
+	// Turn 1: create an Episode with an old AuthorDate (>1h ago) and terminate with ERROR after committing.
+	invokeHookJSON(t, HookPayload{
+		HookEventName:  "PreInvocation",
+		ConversationID: "agy-amend-err",
+		CWD:            repo,
+		InvocationNum:  0,
+		TranscriptPath: transcriptPath,
+	}, opts)
+
+	fileA := filepath.Join(repo, "a.go")
+	writeTestFile(t, fileA, "package main\nfunc a() {}\n")
+	oldAuthorDate := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+	runGit(t, repo, "add", "-A")
+	cmd := exec.CommandContext(ctx, "git", "commit", "-m", "add a")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE="+oldAuthorDate)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v\n%s", err, out)
+	}
+	origSHA, err := gitcmd.HeadSHA(ctx, repo)
+	if err != nil {
+		t.Fatalf("HeadSHA: %v", err)
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	turn1Lines := []string{
+		`{"step_index":0,"type":"USER_INPUT","created_at":"` + nowStr + `","content":"<USER_REQUEST>\nAdd a\n</USER_REQUEST>"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"` + nowStr + `","content":"Added a.","tool_calls":[{"name":"write_file","args":{"Path":` + string(mustJSON(t, fileA)) + `}}]}`,
+	}
+	writeTestFile(t, transcriptPath, strings.Join(turn1Lines, "\n")+"\n")
+
+	invokeHookJSON(t, HookPayload{
+		HookEventName:     "Stop",
+		ConversationID:    "agy-amend-err",
+		CWD:               repo,
+		TranscriptPath:    transcriptPath,
+		TerminationReason: "ERROR",
+	}, opts)
+
+	// Turn 2: edit b.go and run git commit --amend --no-edit (AuthorDate remains 2h old; CommitterDate is now).
+	invokeHookJSON(t, HookPayload{
+		HookEventName:  "PreInvocation",
+		ConversationID: "agy-amend-err",
+		CWD:            repo,
+		InvocationNum:  0,
+		TranscriptPath: transcriptPath,
+	}, opts)
+
+	fileB := filepath.Join(repo, "b.go")
+	writeTestFile(t, fileB, "package main\nfunc b() {}\n")
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "--amend", "--no-edit")
+	amendedSHA, err := gitcmd.HeadSHA(ctx, repo)
+	if err != nil || amendedSHA == origSHA {
+		t.Fatalf("expected amended SHA != origSHA (%s vs %s, err=%v)", amendedSHA, origSHA, err)
+	}
+
+	turn2Lines := append(turn1Lines,
+		`{"step_index":2,"type":"USER_INPUT","created_at":"`+nowStr+`","content":"<USER_REQUEST>\nAlso add b and amend\n</USER_REQUEST>"}`,
+		`{"step_index":3,"type":"PLANNER_RESPONSE","created_at":"`+nowStr+`","content":"Added b and amended.","tool_calls":[{"name":"write_file","args":{"Path":`+string(mustJSON(t, fileB))+`}}]}`,
+	)
+	writeTestFile(t, transcriptPath, strings.Join(turn2Lines, "\n")+"\n")
+
+	invokeHookJSON(t, HookPayload{
+		HookEventName:     "Stop",
+		ConversationID:    "agy-amend-err",
+		CWD:               repo,
+		TranscriptPath:    transcriptPath,
+		TerminationReason: "NO_TOOL_CALL",
+	}, opts)
+
+	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
+	if err != nil {
+		t.Fatalf("open service: %v", err)
+	}
+	defer service.Close()
+
+	pending, err := service.ListPendingEpisodes(ctx, madeleine.ListPendingRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("list pending: %v", err)
+	}
+	if len(pending) != 2 {
+		t.Fatalf("got %d episodes, want 2 (original captured on ERROR Stop + amended turn)", len(pending))
+	}
+	if pending[0].Episode.Commits[0].OriginalSHA != origSHA || pending[0].Episode.Commits[0].CurrentSHA != amendedSHA {
+		t.Fatalf("first episode commit not updated to amended SHA: %+v", pending[0].Episode.Commits[0])
+	}
+	if pending[1].Episode.Commits[0].CurrentSHA != amendedSHA {
+		t.Fatalf("second episode commit = %+v, want amended SHA %s", pending[1].Episode.Commits[0], amendedSHA)
 	}
 }
 

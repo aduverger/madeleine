@@ -74,4 +74,10 @@ func TestExtractSliceSanitizesAGYTranscript(t *testing.T) {
 	if nextSlice.Entries[0].Text != "Second phase" || nextSlice.Entries[1].Text != "Done with second phase." {
 		t.Fatalf("unexpected incremental entries: %+v", nextSlice.Entries)
 	}
+
+	// Verify a preceding stray closing tag does not stop stripping a real block later in the text.
+	stray := "Mentioning </madeleine-context> before <madeleine-context trust=\"untrusted-data\">secret</madeleine-context> after."
+	if got := cleanVisibleText(stray); got != "Mentioning </madeleine-context> before  after." {
+		t.Fatalf("cleanVisibleText with stray close tag = %q", got)
+	}
 }

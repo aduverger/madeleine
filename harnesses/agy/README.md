@@ -13,16 +13,11 @@ madeleine doctor
 
 ## Install Plugin
 
-From a local clone of this repository:
+Clone this repository and install the native plugin directory:
 
 ```sh
-agy plugin install ./harnesses/agy
-```
-
-Or install globally from GitHub:
-
-```sh
-agy plugin install https://github.com/aduverger/madeleine --path harnesses/agy
+git clone https://github.com/aduverger/madeleine.git
+agy plugin install ./madeleine/harnesses/agy
 ```
 
 Verify the plugin is active:

@@ -232,6 +232,116 @@ func TestRunSummarizeFailureLeavesEpisodePending(t *testing.T) {
 	}
 }
 
+func TestRunSummarizeDrainsNewlyArrivedEpisodeBeforeRelease(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	repo := initTestGitRepo(t)
+	fileA := filepath.Join(repo, "first.go")
+	fileB := filepath.Join(repo, "second.go")
+	writeTestFile(t, fileA, "package main\n")
+	sha1 := gitCommitAll(t, repo, "first")
+	writeTestFile(t, fileB, "package main\n")
+	sha2 := gitCommitAll(t, repo, "second")
+
+	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
+	if err != nil {
+		t.Fatalf("open service: %v", err)
+	}
+	ep1, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+		ConversationKey: madeleine.ConversationKey{Harness: madeleine.HarnessAGY, ExternalID: "conv-recheck"},
+		BoundaryCursor:  "step:1",
+		StartedAt:       time.Now().UTC().Add(-time.Minute),
+		EndedAt:         time.Now().UTC(),
+		Entries:         []madeleine.TranscriptEntry{{Kind: madeleine.TranscriptEntryUser, Text: "FIRST_ARRIVAL"}},
+		Files:           []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: fileA}},
+		Commits:         []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha1}},
+	})
+	if err != nil {
+		t.Fatalf("create ep1: %v", err)
+	}
+	_ = service.Close()
+
+	// Use a FIFO/flag to insert a second pending Episode while ep1 is being summarized.
+	triggerDir := t.TempDir()
+	startedFlag := filepath.Join(triggerDir, "started")
+	releaseFlag := filepath.Join(triggerDir, "release")
+	fakeAGY := writeFakeAGY(t, `#!/bin/sh
+case "$*" in
+  *FIRST_ARRIVAL*)
+    : > "`+startedFlag+`"
+    while [ ! -f "`+releaseFlag+`" ]; do sleep 0.02; done
+    printf '%s\n' '{"status":"SUCCESS","structured_output":{"l1":"First arrived.","l2":"Brief 1."}}'
+    ;;
+  *SECOND_ARRIVAL*)
+    printf '%s\n' '{"status":"SUCCESS","structured_output":{"l1":"Second arrived.","l2":"Brief 2."}}'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`)
+
+	var ep2ID madeleine.EpisodeID
+	done := make(chan error, 1)
+	go func() {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, statErr := os.Stat(startedFlag); statErr == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		svc, openErr := madeleine.Open(ctx, madeleine.Options{Home: home})
+		if openErr != nil {
+			done <- openErr
+			return
+		}
+		created, createErr := svc.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+			ConversationKey: madeleine.ConversationKey{Harness: madeleine.HarnessAGY, ExternalID: "conv-recheck"},
+			BoundaryCursor:  "step:2",
+			StartedAt:       time.Now().UTC(),
+			EndedAt:         time.Now().UTC(),
+			Entries:         []madeleine.TranscriptEntry{{Kind: madeleine.TranscriptEntryUser, Text: "SECOND_ARRIVAL"}},
+			Files:           []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: fileB}},
+			Commits:         []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha2}},
+		})
+		_ = svc.Close()
+		if createErr == nil {
+			ep2ID = created.Episode.ID
+		}
+		_ = os.WriteFile(releaseFlag, []byte("ok"), 0o600)
+		done <- createErr
+	}()
+
+	res, err := RunSummarize(ctx, SummarizeOptions{
+		Home:        home,
+		Binary:      fakeAGY,
+		Timeout:     5 * time.Second,
+		SkipCleanup: true,
+	})
+	if bgErr := <-done; bgErr != nil {
+		t.Fatalf("background episode insert failed: %v", bgErr)
+	}
+	if err != nil {
+		t.Fatalf("RunSummarize failed: %v", err)
+	}
+	if res.Attempted != 2 || res.Published != 2 || res.Failed != 0 {
+		t.Fatalf("expected both episodes drained in one run, got %+v", res)
+	}
+
+	svc, err := madeleine.Open(ctx, madeleine.Options{Home: home})
+	if err != nil {
+		t.Fatalf("reopen service: %v", err)
+	}
+	defer svc.Close()
+	for _, id := range []madeleine.EpisodeID{ep1.Episode.ID, ep2ID} {
+		got, err := svc.GetEpisode(ctx, madeleine.EpisodeRequest{EpisodeID: id})
+		if err != nil || got.SummaryStatus != madeleine.SummaryStatusPublished {
+			t.Fatalf("episode %s status = %q (err=%v), want published", id, got.SummaryStatus, err)
+		}
+	}
+}
+
 func TestBoundSummaryEvidencePreservesValidUTF8(t *testing.T) {
 	input := strings.Repeat("é", 1000)
 	bounded := boundSummaryEvidence(input, 200)

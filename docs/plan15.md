@@ -63,6 +63,6 @@ Verified in a disposable workspace with real `agy`:
 4. **Capping `agy -p` summary evidence at 48 KiB (70% head / 30% tail UTF-8 truncation).**
    - *Guess:* Because `agy -p` requires the prompt as a CLI argument rather than stdin, capping rendered evidence at 48 KiB keeps argv well below Linux/macOS `ARG_MAX` while comfortably covering normal commit-bounded Episodes (~3k–12k tokens).
    - *Would ask:* Should oversized Episodes use a different cap or write a temporary prompt file if `agy` adds stdin support?
-5. **Filtering fresh commits on `Stop` with `AuthorDate >= TurnStartedAt - 5s`.**
-   - *Guess:* Matches `design.md §5.2` and Pi's `workspace.ts`, cleanly distinguishing new turn commits from `git rebase`/`git pull`/`git checkout`, with the accepted tradeoff that `git commit --amend --no-edit` of a commit authored >5 s earlier updates `current_sha` via `SyncRebases` without opening a second Episode.
-   - *Would ask:* Should an in-session amend after new harness edits also inspect `CommitterDate` (`%cI`)?
+5. **Filtering fresh commits on `Stop` with `AuthorDate >= TurnStartedAt - 5s || CommitterDate >= TurnStartedAt - 5s`.**
+   - *Guess:* Matches `design.md §5.3` and Pi's `harnesses/pi/lifecycle.ts` so both normal commits and in-session `git commit --amend --no-edit` after new harness edits create linked Episodes while pure rebases without new harness edits fall through to `SyncRebases`.
+   - *Would ask:* Should pure-bash turns with untracked uncommitted edits during a rebase need extra path intersection before Episode creation?

@@ -35,12 +35,23 @@ type TranscriptSlice struct {
 	MutatedPaths  []string
 }
 
+var (
+	checkpointMarker      = []byte(`"CHECKPOINT"`)
+	userInputMarker       = []byte(`"USER_INPUT"`)
+	plannerResponseMarker = []byte(`"PLANNER_RESPONSE"`)
+)
+
+type rawStepHeader struct {
+	StepIndex int    `json:"step_index"`
+	Type      string `json:"type"`
+}
+
 func ExtractSlice(transcriptPath string, afterStepIndex, upToStepIndex int) (TranscriptSlice, error) {
 	if strings.TrimSpace(transcriptPath) == "" {
 		return TranscriptSlice{LastStepIndex: afterStepIndex}, nil
 	}
 
-	steps, err := readTranscriptSteps(transcriptPath)
+	steps, err := readTranscriptStepsInRange(transcriptPath, afterStepIndex, upToStepIndex)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return TranscriptSlice{LastStepIndex: afterStepIndex}, nil
@@ -127,29 +138,40 @@ func FindCheckpointsAfter(transcriptPath string, afterStepIndex int) ([]int, err
 		return nil, nil
 	}
 
-	steps, err := readTranscriptSteps(transcriptPath)
+	file, err := os.Open(transcriptPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, err
 	}
+	defer file.Close()
 
-	return checkpointsAfterSteps(steps, afterStepIndex), nil
-}
-
-func checkpointsAfterSteps(steps []rawStep, afterStepIndex int) []int {
+	reader := bufio.NewReaderSize(file, 64*1024)
 	var checkpoints []int
-	for _, step := range steps {
-		if step.Type == "CHECKPOINT" && step.StepIndex > afterStepIndex {
-			checkpoints = append(checkpoints, step.StepIndex)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 && bytes.Contains(trimmed, checkpointMarker) {
+			var header rawStepHeader
+			if json.Unmarshal(trimmed, &header) == nil &&
+				header.Type == "CHECKPOINT" &&
+				header.StepIndex > afterStepIndex {
+				checkpoints = append(checkpoints, header.StepIndex)
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return nil, readErr
 		}
 	}
 	sort.Ints(checkpoints)
-	return checkpoints
+	return checkpoints, nil
 }
 
-func readTranscriptSteps(path string) ([]rawStep, error) {
+func readTranscriptStepsInRange(path string, afterStepIndex, upToStepIndex int) ([]rawStep, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -161,10 +183,17 @@ func readTranscriptSteps(path string) ([]rawStep, error) {
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) > 0 {
-			var step rawStep
-			if err := json.Unmarshal(trimmed, &step); err == nil {
-				steps = append(steps, step)
+		if len(trimmed) > 0 &&
+			(bytes.Contains(trimmed, userInputMarker) || bytes.Contains(trimmed, plannerResponseMarker)) {
+			var header rawStepHeader
+			if json.Unmarshal(trimmed, &header) == nil &&
+				(header.Type == "USER_INPUT" || header.Type == "PLANNER_RESPONSE") &&
+				header.StepIndex > afterStepIndex &&
+				(upToStepIndex < 0 || header.StepIndex <= upToStepIndex) {
+				var step rawStep
+				if json.Unmarshal(trimmed, &step) == nil {
+					steps = append(steps, step)
+				}
 			}
 		}
 		if readErr != nil {
@@ -203,24 +232,30 @@ func stripMadeleineContext(text string) string {
 }
 
 func stripTagBlocks(text, openPrefix, closeTag string) string {
-	for {
-		closeIdx := strings.Index(text, closeTag)
-		if closeIdx < 0 {
+	searchFrom := 0
+	for searchFrom < len(text) {
+		relClose := strings.Index(text[searchFrom:], closeTag)
+		if relClose < 0 {
 			return text
 		}
+		closeIdx := searchFrom + relClose
 		openIdx := strings.LastIndex(text[:closeIdx], openPrefix)
 		if openIdx < 0 {
-			return text
+			searchFrom = closeIdx + len(closeTag)
+			continue
 		}
 		afterPrefix := openIdx + len(openPrefix)
 		if afterPrefix < closeIdx {
 			next := text[afterPrefix]
 			if next != '>' && next != ' ' && next != '\t' && next != '\n' && next != '\r' {
-				return text
+				searchFrom = closeIdx + len(closeTag)
+				continue
 			}
 		}
 		text = text[:openIdx] + text[closeIdx+len(closeTag):]
+		searchFrom = openIdx
 	}
+	return text
 }
 
 func mutationOperation(toolName string) (string, bool) {

@@ -298,12 +298,6 @@ func handleStop(
 		state.TurnStartedAt = ""
 	}()
 
-	switch payload.TerminationReason {
-	case "", "NO_TOOL_CALL", "USER_CANCELED", "MAX_INVOCATIONS":
-	default:
-		return
-	}
-
 	candidateRepos := collectStopCandidateRepos(payload, state)
 	if len(candidateRepos) == 0 {
 		return
@@ -456,6 +450,9 @@ func hydrateResumedState(ctx context.Context, payload HookPayload, home string, 
 			state.LastStepIndex = stepIdx
 		}
 	}
+	if state.LastCheckpointStep > state.LastStepIndex {
+		state.LastStepIndex = state.LastCheckpointStep
+	}
 }
 
 func syncCompactions(
@@ -468,12 +465,8 @@ func syncCompactions(
 	if strings.TrimSpace(payload.TranscriptPath) == "" {
 		return
 	}
-	steps, err := readTranscriptSteps(payload.TranscriptPath)
-	if err != nil {
-		return
-	}
-	checkpoints := checkpointsAfterSteps(steps, state.LastCheckpointStep)
-	if len(checkpoints) == 0 {
+	checkpoints, err := FindCheckpointsAfter(payload.TranscriptPath, state.LastCheckpointStep)
+	if err != nil || len(checkpoints) == 0 {
 		return
 	}
 
@@ -483,6 +476,12 @@ func syncCompactions(
 	}
 	defer service.Close()
 
+	maxCheckpoint := checkpoints[len(checkpoints)-1]
+	steps, err := readTranscriptStepsInRange(payload.TranscriptPath, state.LastStepIndex, maxCheckpoint-1)
+	if err != nil {
+		steps = nil
+	}
+
 	convKey := madeleine.ConversationKey{
 		Harness:    madeleine.HarnessAGY,
 		ExternalID: payload.ConversationID,
@@ -490,7 +489,7 @@ func syncCompactions(
 
 	createdAny := false
 	for _, cpStep := range checkpoints {
-		if cpStep > state.LastStepIndex+1 {
+		if cpStep > state.LastStepIndex+1 && len(steps) > 0 {
 			slice := extractSliceFromSteps(steps, state.LastStepIndex, cpStep-1)
 			if len(slice.Entries) > 0 && len(slice.MutatedPaths) > 0 {
 				files := buildEpisodeFiles(slice.MutatedPaths, payload.CWD, nil, state.TurnHeadByWorktree)
@@ -593,7 +592,10 @@ func filterFreshCommits(commits []gitcmd.CommitInfo, turnStart time.Time) []gitc
 	fresh := make([]gitcmd.CommitInfo, 0, len(commits))
 	for _, c := range commits {
 		authorTime := parseStepTime(c.AuthorDate)
-		if authorTime.IsZero() || !authorTime.Before(cutoff) {
+		committerTime := parseStepTime(c.CommitterDate)
+		if (authorTime.IsZero() && committerTime.IsZero()) ||
+			(!authorTime.IsZero() && !authorTime.Before(cutoff)) ||
+			(!committerTime.IsZero() && !committerTime.Before(cutoff)) {
 			fresh = append(fresh, c)
 		}
 	}
