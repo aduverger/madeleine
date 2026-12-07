@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "madeleine": {
+      "command": "madeleine",
+      "args": ["mcp"]
+    }
+  }
+}

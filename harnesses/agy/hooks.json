@@ -1,0 +1,44 @@
+{
+  "madeleine": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "madeleine hook agy",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "madeleine hook agy",
+        "timeout": 5
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "madeleine hook agy",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "madeleine hook agy",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "madeleine hook agy",
+        "timeout": 5
+      }
+    ]
+  }
+}

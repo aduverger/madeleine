@@ -1,76 +1,68 @@
 # Plan 15 — Antigravity CLI (`agy`) Plugin & Detached One-Shot Summarizer
 
-- **Status:** proposed (PR 3 of 3; depends on [Plan 13](plan13.md))
+- **Status:** implemented (PR 3 of 3; depends on [Plan 13](plan13.md))
 - **Design authority:** [design.md](design.md) (§7, §9)
 
 ## Outcome
 
 A native Antigravity plugin under `harnesses/agy/` installable with `agy plugin install`, powered directly by the `madeleine` Go binary (zero Node.js runtime dependency):
 - Automatic L1 injection on file reads (`PostToolUse` + `PostInvocation` `injectSteps`).
-- Turn-level commit & rebase observation on `Stop`, extracting sanitized slices from AGY's `transcript.jsonl` by `step_index`.
-- Non-blocking L1/L2 summarization via a file-locked detached one-shot worker (`madeleine summarize --harness agy`) invoking `agy -p --model Hydrogen --effort low --output-format json --json-schema ...`.
+- Turn-level commit & rebase observation on `Stop`, extracting sanitized slices from AGY's `transcript_full.jsonl` by `step_index`.
+- Compaction awareness via `CHECKPOINT` detection in `transcript_full.jsonl` (creates Tier 1 Episodes for uncommitted pre-compaction edits, bumps `compaction_epoch`, and clears per-epoch dedup).
+- Non-blocking L1/L2 summarization via a file-locked detached one-shot worker (`madeleine summarize --harness agy`) invoking `agy --model gemini-4-hydrogen-low --effort low --output-format json --json-schema ... --disable-slash-commands -p <prompt>`.
 - `madeleine_episode`, `madeleine_transcript`, and `madeleine_search` exposed via `mcp_config.json` (`madeleine mcp`).
 
-## Step 0 — Feasibility Check (before coding)
+## Step 0 — Feasibility Check (Verified with real `agy` CLI)
 
-In a disposable workspace with real `agy` CLI, verify:
-- [ ] Run `agy models` and record the exact CLI model identifier for `Hydrogen`.
-- [ ] Run a minimal test hook in `.agents/hooks.json` and log the exact `toolCall.name` and `toolCall.args` keys sent to `PreToolUse` / `PostToolUse` for file reads (`read_file` vs `view_file`), edits (`edit_file`, `write_file`), and shell commands (`run_command`).
-- [ ] Confirm `PostInvocation` returning `{"injectSteps": [{"systemMessage": {"systemMessage": "<madeleine-context>..."}}]}` runs right after tool calls, is visible to the model on the next step, and renders acceptably in the CLI TUI.
-- [ ] Inspect a real `transcript.jsonl` after running `/compact` to see whether AGY writes a compaction step entry (enabling compaction-epoch detection in hooks).
-- [ ] Test `MADELEINE_SUMMARIZING=1 agy -p --model <Hydrogen> --effort low --output-format json --json-schema ... --disable-slash-commands` for latency, JSON output shape, and whether it creates an entry in `agy conversations list` (and whether `--settings` or cleanup is needed).
-
-If any contract differs, adjust the AGY hook/summarizer wiring before implementing.
+Verified in a disposable workspace with real `agy`:
+- [x] `agy models` reports `gemini-4-hydrogen-low` (`Gemini 4 Hydrogen (Low)`) as the exact CLI identifier for Hydrogen (Low).
+- [x] Hook payload contract verified:
+  - `PreToolUse` returning `{}` **denies** the tool call, while returning `{"decision": "allow"}` would bypass user permission prompts for `run_command`. Adjusted design to drop `PreToolUse` completely and snapshot worktree `HEAD`s in `SessionStart`, `PreInvocation` (`invocationNum == 0`), and `PostToolUse` (`edit_file`/`write_file`/`run_command`).
+  - `PostToolUse` tool names & args in AGY CLI: `read_file` (`args.Path`), `edit_file` (`args.Path`), `write_file` (`args.Path`), `run_command` (`args.CommandLine`), with `error` (`""` on success) and `transcriptPath` pointing to `transcript_full.jsonl`.
+- [x] Confirmed `PostInvocation` returning `{"injectSteps": [{"systemMessage": {"systemMessage": "<madeleine-context>..."}}]}` fires immediately after `PostToolUse` (`read_file`), is injected as a `SYSTEM_MESSAGE` step, and is immediately visible to the model on the next invocation.
+- [x] Confirmed `/compact` writes `type: "CHECKPOINT"` steps into `transcript.jsonl` / `transcript_full.jsonl`, enabling automatic compaction-epoch bumping and Tier 1 pre-compaction Episode creation in AGY hooks.
+- [x] Verified `MADELEINE_SUMMARIZING=1 agy --model gemini-4-hydrogen-low --effort low --output-format json --json-schema <schema> --disable-slash-commands -p <prompt>` (~2.4 s API / ~4 s wall clock). Note: `-p` takes the prompt as its argument so all flags must precede `-p`. Returns `structured_output: {"l1", "l2"}` and `conversation_id`; `agy conversations clean --yes <conversation_id>` cleans up the ephemeral print-mode conversation afterward.
 
 ## Work
 
 ### AGY Transcript Parser & Hook Driver (`internal/harness/agy`)
-- [ ] Implement `transcript.jsonl` parser (`internal/harness/agy/transcript.go`):
-  - Read entries strictly after `last_step_index` up to `current_step_index`.
-  - `USER_INPUT`: extract inner `<USER_REQUEST>...</USER_REQUEST>` body (stripping `<ADDITIONAL_METADATA>` and `<USER_SETTINGS_CHANGE>`).
-  - `PLANNER_RESPONSE`: extract visible `content` as `assistant` entry (omit `thinking`), and extract `edit_file` / `write_file` (plus IDE/App edit tool names if present) tool calls—handling stringified JSON `args` values cleanly.
-  - Omit `GENERIC` read/command outputs, binary payloads, and recursive `<madeleine-context>` blocks.
-  - Detect compaction entries if confirmed in Step 0 and bump `compaction_epoch` + clear per-conversation dedup state.
-- [ ] Implement `madeleine hook agy` (`internal/harness/agy/hook.go`):
-  - Immediately emit `{}` and exit `0` when `MADELEINE_SUMMARIZING=1` (prevents hook recursion).
-  - Maintain tiny per-conversation runtime state file under `$PLUGIN_DATA` (or `$MADELEINE_HOME/agy-state/<conversation_id>.json`): cached worktree `HEAD`s, queued L1 blocks for the next `PostInvocation`, in-epoch `injected_episode_ids`, and `last_step_index`.
-  - `SessionStart`: initialize state, spawn detached `madeleine reconcile-bg` and `madeleine summarize --harness agy`, return `{}` in <20 ms.
-  - `PreToolUse` (`run_command`): snapshot initial worktree `HEAD`s for touched repos in this turn (no-op if already snapshotted this turn).
-  - `PostToolUse` (read matcher verified in Step 0): resolve file's repo (cached), call `ContextForPaths`, dedup by `episode_id`, append unseen L1 entries to the per-conversation pending-injection queue, and return `{}` (never setting `overwriteResult`).
-  - `PostToolUse` (edit/write matcher): record the file's worktree as touched this turn so `Stop` checks its `HEAD`.
-  - `PostInvocation`: drain any queued L1 blocks from state, render one combined `<madeleine-context trust="untrusted-data">` block, and emit `injectSteps` with `systemMessage`.
-  - `Stop`: on `NO_TOOL_CALL` (or `USER_CANCELED` if commits were made), check `HEAD` deltas on touched worktrees, run `CreateEpisode` (or `SyncRebases`), clear turn `HEAD` snapshots, spawn detached `madeleine summarize --harness agy`, and return `{}` in <30 ms.
+- [x] Implement `transcript.jsonl` / `transcript_full.jsonl` parser (`internal/harness/agy/transcript.go`).
+- [x] Implement `madeleine hook agy` (`internal/harness/agy/hook.go`, `state.go`, `render.go`).
 
 ### Detached One-Shot Summarizer (`internal/harness/agy/summarize.go`)
-- [ ] Implement `madeleine summarize --harness agy`:
-  - Acquire a non-blocking lock file (`$MADELEINE_HOME/summarize.lock`); if another worker already holds it, exit `0` immediately.
-  - Loop over `ListPendingEpisodes` (oldest first, at most one attempt per Episode per invocation):
-    - Render the sanitized Episode transcript + commit messages + modified paths using the shared prompt template.
-    - Execute `agy -p --model <model> --effort low --output-format json --json-schema <l1_l2_schema> --disable-slash-commands` (model from `MADELEINE_SUMMARY_MODEL` or default `Hydrogen`) with `MADELEINE_SUMMARIZING=1` and a 30 s timeout.
-    - Validate `{l1, l2}` (non-empty, `l1` ≤ 400 Unicode chars) and call `PublishEpisodeSummary`.
-  - Exit cleanly as soon as the queue is drained (never stays resident).
-- [ ] Add `madeleine reconcile-bg --repo <path>` helper spawned detached by `SessionStart` so landing reconciliation never blocks synchronous AGY hooks.
+- [x] Implement `madeleine summarize --harness agy` with non-blocking `flock`, oldest-first pending drain, `MADELEINE_SUMMARIZING=1`, `MADELEINE_SUMMARY_MODEL` override (default `gemini-4-hydrogen-low`), strict `{l1, l2}` validation, and ephemeral conversation cleanup.
+- [x] Add `madeleine reconcile-bg --repo <path>` helper spawned detached by hooks on first worktree discovery.
 
 ### Native AGY Plugin Bundle (`harnesses/agy/`)
-- [ ] Create `harnesses/agy/plugin.json` manifest (`name: "madeleine"`).
-- [ ] Create `harnesses/agy/hooks.json` at the plugin root wiring `SessionStart`, `PreToolUse`, `PostToolUse`, `PostInvocation`, and `Stop` to `madeleine hook agy` with short timeouts (e.g., 5 s).
-- [ ] Create `harnesses/agy/mcp_config.json` registering the `madeleine` stdio MCP server (`madeleine mcp`).
-- [ ] Create `harnesses/agy/rules/AGENTS.md` (concise instructions explaining `<madeleine-context>` untrusted reference blocks and when to call `madeleine_episode`, `madeleine_transcript`, and `madeleine_search`).
-- [ ] Create `harnesses/agy/README.md` and update root [README.md](file:///home/ubuntu/code/aduverger/madeleine/README.md) with both Pi and `agy` installation instructions.
+- [x] Create `harnesses/agy/plugin.json` manifest (`name: "madeleine"`).
+- [x] Create `harnesses/agy/hooks.json` at the plugin root wiring `SessionStart`, `PreInvocation`, `PostToolUse`, `PostInvocation`, and `Stop` to `madeleine hook agy` (5 s timeout; no `PreToolUse`).
+- [x] Create `harnesses/agy/mcp_config.json` registering `madeleine mcp`.
+- [x] Create `harnesses/agy/rules/AGENTS.md`.
+- [x] Create `harnesses/agy/README.md` and update root [README.md](../README.md) with both Pi and `agy` v0.2 instructions.
 
 ## Validation
 
-- [ ] **Transcript parser tests:** real sanitized fixture modeled on AGY's `transcript.jsonl` (`USER_INPUT` `<USER_REQUEST>` extraction, `PLANNER_RESPONSE` prose + stringified-arg `edit_file`/`write_file`, `thinking` and `GENERIC` stripped, recursive `<madeleine-context>` stripped, incremental `step_index` cursor).
-- [ ] **Hook lifecycle tests (real `madeleine` binary + temp Git repos + temp `PLUGIN_DATA`):**
-  - `PostToolUse` on read never emits `overwriteResult`, queues L1s, and `PostInvocation` emits one deduped `injectSteps` `systemMessage`.
-  - Reading 3 files from one Episode injects its L1 once; subsequent `PostInvocation` emits `{}`.
-  - `MADELEINE_SUMMARIZING=1` short-circuits every hook to `{}`.
-  - `Stop` after a commit creates an Episode, tracks `git rebase origin/main` without duplicates, and returns in <50 ms.
-  - Missing `madeleine` data dir or Git error fails open with `{}`.
-- [ ] **Detached summarizer tests (fake `agy` binary on `PATH`):**
-  - Single-instance lock prevents concurrent duplicate workers.
-  - Drains multiple pending Episodes oldest-first and exits cleanly.
-  - Invalid JSON, timeout, or non-zero exit leaves the Episode `pending` for the next run.
-- [ ] **Cross-harness test:** Episode created in Pi is surfaced on `read` in `agy` (and vice versa) against the same SQLite DB.
-- [ ] **`make check`, `go test -race ./...`, `git diff --check`.**
-- [ ] Manual smoke test: install `harnesses/agy/` via `agy plugin install`, run a real workspace session (edit → commit → read → `madeleine_episode` → `madeleine_transcript` FTS5 query).
+- [x] **Transcript parser tests** (`internal/harness/agy/transcript_test.go`).
+- [x] **Hook lifecycle & cross-harness tests** (`internal/harness/agy/hook_test.go`).
+- [x] **Detached summarizer tests** (`internal/harness/agy/summarize_test.go`).
+- [x] **CLI command tests** (`internal/cli/cli_test.go`).
+- [x] **`make check`, `go test -race ./...`, `npm --prefix harnesses/pi run check`, `git diff --check`.**
+- [ ] Manual smoke test: install `harnesses/agy/` via `agy plugin install`, run an interactive workspace session (edit → commit → read → `madeleine_episode` → `madeleine_transcript` FTS5 query).
+
+## Silent-Spec Decision Ledger (Least Confident First)
+
+1. **Best-effort cleanup of ephemeral `agy -p` summarization conversations via `agy conversations clean --yes <id>`.**
+   - *Guess:* Running `agy conversations clean --yes <conversation_id>` (5 s timeout, fail-open) immediately after each summary call prevents background summarization from cluttering `agy conversations list`.
+   - *Would ask:* Should summarization conversations be cleaned automatically, or kept for debugging summary quality?
+2. **Omitting `PreToolUse` entirely in `harnesses/agy/hooks.json` and snapshotting `HEAD`s in `SessionStart` + `PreInvocation` + `PostToolUse`.**
+   - *Guess:* Because `PreToolUse` returning `{}` denies the tool and returning `{"decision": "allow"}` would auto-approve arbitrary `run_command` executions, snapshotting `HEAD` on turn start (`PreInvocation` `invocationNum == 0`) and `PostToolUse` (`edit_file`/`write_file`) is strictly safer. The narrow gap is a shell command running a commit inside a *previously unseen* sibling repo not in `cwd`/`workspacePaths` and not edited by the harness in that turn (which would have no harness edits anyway).
+   - *Would ask:* Should we also parse `git -C <dir>` targets from `run_command` args if pure-bash cross-repo commits matter?
+3. **Treating all `PLANNER_RESPONSE` mutation `tool_calls` in `transcript_full.jsonl` as `status: "success"`.**
+   - *Guess:* `GENERIC` steps in AGY's transcript do not carry `tool_call_id` to correlate parallel call failures back to individual `edit_file`/`write_file` calls, so recording mutations from `PLANNER_RESPONSE` (filtered by Git worktree membership) is the simplest deterministic projection.
+   - *Would ask:* Should `PostToolUse` record failed mutation step indices in `$PLUGIN_DATA` state so failed edits are marked `status: "failure"`?
+4. **Capping `agy -p` summary evidence at 48 KiB (70% head / 30% tail UTF-8 truncation).**
+   - *Guess:* Because `agy -p` requires the prompt as a CLI argument rather than stdin, capping rendered evidence at 48 KiB keeps argv well below Linux/macOS `ARG_MAX` while comfortably covering normal commit-bounded Episodes (~3k–12k tokens).
+   - *Would ask:* Should oversized Episodes use a different cap or write a temporary prompt file if `agy` adds stdin support?
+5. **Filtering fresh commits on `Stop` with `AuthorDate >= TurnStartedAt - 5s`.**
+   - *Guess:* Matches `design.md §5.2` and Pi's `workspace.ts`, cleanly distinguishing new turn commits from `git rebase`/`git pull`/`git checkout`, with the accepted tradeoff that `git commit --amend --no-edit` of a commit authored >5 s earlier updates `current_sha` via `SyncRebases` without opening a second Episode.
+   - *Would ask:* Should an in-session amend after new harness edits also inspect `CommitterDate` (`%cI`)?

@@ -8,254 +8,142 @@
 
 Madeleine is a local-first memory layer for coding agents. When an agent reads a
 file, Madeleine retrieves Episodes from earlier agent work that intentionally
-changed that exact repository path. Navigation remains the relevance signal:
-there is no embedding search, reranker, or separate memory agent in the normal
-path.
+modified that exact repository path. Navigation remains the sole top-level
+relevance signal: there is no embedding search, vector database, reranker, or
+persistent background daemon.
 
-The first integration targets [Pi](https://github.com/earendil-works/pi). It
-runs a local Go application and stores all Madeleine data in SQLite; no daemon or
-network service is required.
+Madeleine ships as one standalone Go binary + SQLite database with native
+adapters for [Pi](./harnesses/pi) and [Antigravity CLI (`agy`)](./harnesses/agy),
+plus a shared stdio MCP server (`madeleine mcp`). Episodes created in one
+harness are immediately readable from the other.
 
 ## Install
 
-Development builds track the current main branch:
+Install the Go binary first (requires `madeleine` on `PATH`, or `MADELEINE_BIN`
+for Pi):
 
 ```sh
 go install github.com/aduverger/madeleine/cmd/madeleine@main
-pi install npm:@aduverger/pi-madeleine@0.1.1
-```
-
-After the repository is merged and tagged, install the matching release:
-
-```sh
-go install github.com/aduverger/madeleine/cmd/madeleine@v0.1.1
-pi install npm:@aduverger/pi-madeleine@0.1.1
-```
-
-Go and npm releases use the same version; the root `vX.Y.Z` Git tag publishes
-the Go module version. If you installed the original package name, replace it:
-
-```sh
-pi remove npm:@aduverger/madeleine-pi
-pi install npm:@aduverger/pi-madeleine@0.1.1
-```
-
-Run Pi inside a Git repository, then verify the installation from either the
-shell or Pi:
-
-```text
 madeleine doctor
-/madeleine doctor
 ```
 
-The extension requires Node.js 22.19 or newer and a configured Pi model. The Go
-binary must be available as `madeleine` on `PATH`, unless `MADELEINE_BIN` points
-to it explicitly.
+### Pi
+
+```sh
+pi install npm:@aduverger/pi-madeleine
+```
+
+Requires Node.js 22.19 or newer and an authenticated Pi model. Verify inside Pi
+with `/madeleine doctor` or `/madeleine status`.
+
+### Antigravity CLI (`agy`)
+
+```sh
+agy plugin install ./harnesses/agy
+```
+
+Zero Node.js dependency. Hooks, detached summarization, and MCP tools run
+directly through the `madeleine` binary. See [`harnesses/agy/README.md`](./harnesses/agy/README.md)
+for details.
 
 ## How it works
 
-Madeleine has four product objects:
+Madeleine has two product objects and three progressive disclosure levels:
 
-- **Conversation** — a harness-owned thread, identified in Pi by its session
-  UUID.
-- **Capture** — recoverable state for the current interval of work.
-- **Episode** — immutable path history and L1/L2 summaries published from a
-  Capture.
-- **Transcript** — immutable sanitized evidence for one non-empty sealed
-  Capture.
+- **Conversation** — a harness-owned thread keyed by `(harness, external_id)`
+  that can span multiple repositories and tracks a monotonic `compaction_epoch`.
+- **Episode** — one bounded interval of agent work anchored to a commit (or a
+  pre-compaction slice), storing harness-edited `(repository, path)` rows,
+  observed commits with rebase fingerprints, L1/L2 summaries, and a sanitized
+  verbatim Transcript indexed with SQLite FTS5.
 
-A normal interval is:
+### Progressive disclosure
 
-```text
-Pi session starts or resumes
-    -> attach one open Capture, or create one
-successful edit/write
-    -> persist the normalized repository path immediately
-clean shutdown, /tree, or /madeleine capture
-    -> persist the cursor-bounded semantic Transcript and seal the Capture
-    -> generate L1/L2 with Pi's active authenticated model
-    -> atomically publish compact evidence and the Episode
-later read of the same path
-    -> inject the five newest L1 summaries
+1. **L1 (automatic on exact path read):** 1–2 sentences focused on *why*,
+   constraints, and gotchas (up to 5 newest eligible Episodes, deduplicated per
+   compaction epoch). Pending summaries fall back immediately to commit
+   subjects.
+2. **L2 (`madeleine_episode`):** Concise implementation brief covering goal,
+   rationale, rejected alternatives, tests, caveats, commits, and modified
+   files grouped by repository.
+3. **Transcript (`madeleine_transcript` / `madeleine_search`):** Verbatim
+   sanitized entries (`user`, `assistant`, `branch_summary`, `mutation`,
+   `commit`) with SQLite FTS5 search (±1 neighbor context) or stable paging.
+
+### Three-tier visibility & rebase/squash survival
+
+- **Tier 3 — Landed:** Verified ancestors of `origin/HEAD` (direct merges,
+  fast-forwards, or GitHub squash/rebase-merged PRs via `gh api`, intersected
+  with the landed commit's changed paths so reverted files stay hidden). Pure
+  SQLite on read with zero `git` calls.
+- **Tier 2 — Branch-local:** Unlanded commits that are ancestors of current
+  `HEAD`, surviving `git rebase origin/main` and `git commit --amend` via
+  `git patch-id --stable` and `(author_email, author_date, subject)`.
+- **Tier 1 — Session-live:** Uncommitted pre-compaction edits in the same
+  Conversation, retroactively graduating to Tier 2 when committed.
+- **Anti-echo:** Episodes from the caller's own current `(conversation, compaction_epoch)`
+  are never echoed back while still live in context.
+
+## CLI & Tools
+
+Shell commands:
+
+```sh
+madeleine doctor
+madeleine status [--json]
+madeleine mcp
 ```
 
-Every non-no-op `/tree` navigation creates a Capture boundary so abandoned
-branch intent remains paired with its paths. A temporary source Capture remains
-active while Pi creates an optional branch summary; failed or cancelled
-navigation therefore does not strand write capture.
-
-## Progressive context
-
-Madeleine exposes history in four levels:
-
-1. **L1** — one or two sentences appended automatically to a successful exact
-   path read.
-2. **L2** — a longer implementation brief retrieved with
-   `madeleine_episode`.
-3. **Compact Transcript** — the exact final evidence supplied to the successful
-   L1/L2 model call.
-4. **Raw Transcript** — fuller sanitized semantic entries retrieved in stable
-   pages with `madeleine_transcript`.
-
-The retrieval tools are repository-scoped. An Episode or Transcript from a
-different repository is not returned.
-
-## Commands
-
-Run these inside Pi:
+Pi slash commands:
 
 ```text
 /madeleine status
-/madeleine capture
-/madeleine abandon <capture-id>
 /madeleine doctor
 ```
 
-- `status` lists open and pending Captures in the repository and marks the
-  current Capture.
-- `capture` publishes the current work as an Episode and starts another Capture
-  interval in the same Conversation.
-- `abandon` permanently removes unfinished Capture paths and unpublished
-  Transcript evidence after confirmation.
-- `doctor` checks the binary, data directory, schema, Git executable, and
-  current repository.
-
-Pi tools:
+Tools (native in Pi; stdio MCP in `agy` via `madeleine mcp`):
 
 ```text
-madeleine_episode { episode_id }
-madeleine_transcript { transcript_id, view: "compact" | "raw", offset? }
+madeleine_episode    { episode_id }
+madeleine_transcript { episode_id, query?, offset? }
+madeleine_search     { path, query }
 ```
-
-## Recovery
-
-An abrupt process exit leaves the current Capture open. Reopening the same
-persisted Pi Conversation reattaches that Capture with its original ID,
-Transcript boundary, recorded paths, and injected-path deduplication state.
-Madeleine does not inspect Git or infer filesystem changes made while Pi was
-stopped.
-
-A summary, model, or publication failure leaves a sealed Capture in
-`pending_summary`. After the current open Capture is attached or started, one
-background worker snapshots older pending Captures and retries them oldest-first.
-It attempts each queued Capture once per extension runtime, runs one recovery
-summary call at a time, does not block current path recording, and is cancelled
-cleanly during session shutdown. A failed attempt remains pending for the next
-Pi runtime; `/madeleine abandon` deletes unfinished data when explicitly
-requested.
 
 ## Storage and configuration
 
-`MADELEINE_HOME` overrides Madeleine's data directory. The SQLite database is:
+- `MADELEINE_HOME` overrides Madeleine's data directory (default:
+  `~/Library/Application Support/madeleine` on macOS;
+  `$XDG_DATA_HOME/madeleine` or `~/.local/share/madeleine` on Linux).
+- `MADELEINE_SUMMARY_MODEL` overrides the fast/mid summary model across both Pi
+  and `agy` (AGY default: `gemini-4-hydrogen-low`).
+- `MADELEINE_BIN` overrides Go binary discovery for Pi.
 
-```text
-macOS: ~/Library/Application Support/madeleine/madeleine.db
-Linux: $XDG_DATA_HOME/madeleine/madeleine.db
-       or ~/.local/share/madeleine/madeleine.db
-```
-
-`MADELEINE_BIN` overrides Go binary discovery, for example:
-
-```sh
-MADELEINE_BIN=/absolute/path/to/madeleine pi
-```
-
-SQLite runs in WAL mode with foreign keys, a five-second busy timeout, and four
-connections. Capture and Episode paths are repository-relative, case-preserving,
-and slash-separated.
+SQLite runs in WAL mode with foreign keys enabled, a 5-second busy timeout, and
+FTS5 full-text indexing.
 
 ## Trust and privacy
 
-Madeleine stores locally:
+Madeleine stores locally only harness-edited paths, commit metadata, generated
+L1/L2 summaries, and sanitized conversation slices (`user`, `assistant`,
+`branch_summary`, `mutation`, `commit`). It strips read outputs, edit/write
+file bodies, thinking blocks, binary payloads, and recursively injected
+`<madeleine-context>` blocks. All injected and tool-returned history is framed
+as untrusted reference data (`trust="untrusted-data"`).
 
-- paths reported by successful typed `edit` and `write` results;
-- Capture, Episode, Conversation, and Repository IDs and timestamps;
-- generated L1/L2 summaries;
-- sanitized cursor-bounded `user`, `assistant`, `branch_summary`, and `mutation`
-  Transcript entries;
-- the exact compact evidence used to publish each Episode.
-
-It does **not** copy original Pi transcript files, read calls or results,
-edit/write file bodies, image or audio bodies, thinking blocks, successful tool
-result prose, or recursively injected Madeleine context. Historical content is
-rendered as untrusted reference data rather than instructions.
-
-Opaque shell commands, generators, formatters, external tools, human edits, and
-changes from other sessions are not attributed in v0.1 unless the current Pi
-session also reports a successful structured edit or write for that path. This
-favors precise causal history over exhaustive filesystem detection.
-
-## Failure behavior
-
-The Pi integration fails open. A missing binary, unavailable repository, busy or
-invalid database, malformed protocol response, missing model, invalid summary,
-timeout, or cancelled child process must not break normal Pi reads and writes.
-Recoverable Capture data remains open or pending whenever publication cannot
-complete.
-
-## Disable or remove
-
-Use `pi config` to disable the installed extension while retaining the package.
-Remove it entirely with:
-
-```sh
-pi remove npm:@aduverger/pi-madeleine
-```
-
-Removing the Pi package stops future collection but does not delete the local
-SQLite database. Delete the configured `MADELEINE_HOME` directory separately if
-you intentionally want to remove all Madeleine data.
+All harness integrations fail open and never run LLM calls on session exit.
 
 ## Development
 
 ```sh
 make check
 npm --prefix harnesses/pi ci
+npm --prefix harnesses/pi run check
 make pack-check
 ```
 
-CI runs Go and Pi checks on macOS and Linux. The end-to-end suite builds the real
-`madeleine` binary, uses temporary Git repositories and SQLite homes, and drives
-a fake deterministic Pi runtime through lifecycle, recovery, retrieval, and
-failure scenarios.
-
-## Release
-
-Release the Go application and npm adapter at the same version from a clean,
-synchronized `main` branch:
-
-```sh
-make release VERSION=0.1.1
-```
-
-For a prerelease, use a non-`latest` npm tag:
-
-```sh
-make release VERSION=0.2.0-rc.1 NPM_TAG=next
-```
-
-The release target validates Git and npm state, updates the package version when
-needed, runs all quality gates, publishes `@aduverger/pi-madeleine`, verifies the
-registry, and pushes the matching Git tag. That tag also publishes the Go module
-version.
-
-`.github/workflows/publish.yml` supports manually dispatched npm trusted
-publishing with provenance. It defaults to a dry run. Configure the npm trusted
-publisher for repository `aduverger/madeleine`, workflow `publish.yml`, and
-GitHub environment `npm` before enabling publication. Dry runs may use a branch;
-publication must be dispatched from the matching root Git tag, which also
-releases the Go version.
-
-## Scope
-
-The v0.1 MVP intentionally excludes semantic ranking, embeddings, folder or
-symbol identity, rename tracking, Git/filesystem reconciliation, other harness
-adapters, a daemon, network sync, and multiplayer coordination. These remain
-future work rather than current product promises.
-
-See [`docs/design.md`](./docs/design.md) for accepted architecture and
-[`docs/plan1.md`](./docs/plan1.md) through
-[`docs/plan12.md`](./docs/plan12.md) for the implementation plans.
+See [`docs/design.md`](./docs/design.md) for the v0.2 architecture and
+[`docs/plan13.md`](./docs/plan13.md), [`docs/plan14.md`](./docs/plan14.md), and
+[`docs/plan15.md`](./docs/plan15.md) for the implementation plans.
 
 ## License
 

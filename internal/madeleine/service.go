@@ -17,6 +17,10 @@ func CheckDataDirectory(options Options) error {
 	return store.CheckHomeAccess(options.Home)
 }
 
+func ResolveHome(configured string) (string, error) {
+	return store.ResolveHome(configured)
+}
+
 func Open(ctx context.Context, options Options) (*Service, error) {
 	database, err := store.Open(ctx, options.Home)
 	if err != nil {

@@ -78,6 +78,34 @@ func TestRunExitStatusesAndStreams(t *testing.T) {
 			input:      `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}` + "\n",
 			wantStatus: exitSuccess, wantStdout: `"name":"madeleine"`,
 		},
+		{
+			name: "hook missing harness", args: []string{"hook"}, wantStatus: exitInvalidInvocation,
+			wantStderr: "hook requires a harness name",
+		},
+		{
+			name: "hook unsupported harness", args: []string{"hook", "unknown"}, wantStatus: exitInvalidInvocation,
+			wantStderr: `unsupported hook harness "unknown"`,
+		},
+		{
+			name: "hook agy empty input fails open", args: []string{"hook", "agy"}, input: `{}`,
+			wantStatus: exitSuccess, wantStdout: "{}\n",
+		},
+		{
+			name: "summarize missing harness", args: []string{"summarize"}, wantStatus: exitInvalidInvocation,
+			wantStderr: "summarize requires --harness agy",
+		},
+		{
+			name: "summarize agy empty queue", args: []string{"summarize", "--harness", "agy"},
+			wantStatus: exitSuccess,
+		},
+		{
+			name: "reconcile-bg missing repo", args: []string{"reconcile-bg"}, wantStatus: exitInvalidInvocation,
+			wantStderr: "reconcile-bg requires --repo <path>",
+		},
+		{
+			name: "reconcile-bg non-git fails open", args: []string{"reconcile-bg", "--repo", home},
+			wantStatus: exitSuccess,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
