@@ -1,78 +1,84 @@
-# Plan 14 — landing and eligibility
+# Plan 14 — Pi Adapter v0.2 (Workspace, Commit-Before-Compact & Fast Async Summarization)
 
-Status: proposed, second of two PRs. Depends on [Plan 13](plan13.md).
-Design authority: [design-next.md](design-next.md) §5.3 and §5.4.
+- **Status:** proposed (PR 2 of 3; depends on [Plan 13](plan13.md))
+- **Design authority:** [design.md](design.md) (§4–§7, §9)
 
 ## Outcome
 
-Commits recorded by Plan 13 are checked against the local origin default branch
-and, for GitHub, against the merged PR that contains them. When a commit lands,
-its Episode becomes eligible for exactly the landed paths in that repository.
-The read path is unchanged.
+`@aduverger/pi-madeleine` is drastically simpler and works seamlessly across multi-repo workspaces, non-Git workspace roots, long-running compacted sessions, and commit-before-compact workflows:
+- Zero `Capture` lifecycle, zero `/tree` fallback choreography, zero blocking LLM calls on `session_shutdown`.
+- Fast per-file repo resolution cached in memory; `episode_id`-keyed injection dedup cleared on `session_compact`.
+- Turn-level commit observation (`agent_settled` + `user_bash`) with rebase tracking, plus `session_compact` evicted-slice Episodes (`prev_boundary .. parent(firstKeptEntryId)`).
+- Fast async in-process summarization (provider-aware fast/mid model with low/no thinking, `MADELEINE_SUMMARY_MODEL` override, cross-session global drain on startup).
+- Updated tools: `madeleine_episode`, `madeleine_transcript` (with FTS5 `query`), and `madeleine_search`.
 
-```text
-Episode → original commit A, B ──(ancestor of origin default)──────────► landed A, B
-                               ──(GitHub: commit → merged PR → squash S)─► landed S
-```
+## Step 0 — Feasibility Check (before coding)
+
+In a disposable workspace with real Pi, confirm:
+- [ ] `session_compact` fires after `/compact` and auto-compaction, and the active branch contains the `compaction` entry with `firstKeptEntryId`.
+- [ ] `agent_settled` fires once per prompt after retries/compaction (including aborted runs), and `user_bash` fires for `!git commit`.
+- [ ] `ctx.modelRegistry` exposes available authenticated models for the active provider so Madeleine can pick a fast/mid summary model (and pass low/off thinking without provider errors).
+
+If any event contract differs from expectations, adjust the adapter wiring before implementing.
 
 ## Work
 
-- [ ] Core operation `reconcile repository`: bounded batch of unlanded commits,
-      least recently checked first; apply design §5.3 rules; one transaction per
-      landed commit that sets the landed SHA and inserts `episode_files`.
-      Idempotent and safe under concurrent invocations.
-- [ ] Git helpers: resolve `refs/remotes/origin/HEAD`, ancestry check, origin URL
-      → GitHub `owner/repo` (HTTPS and SSH forms; anything else = not GitHub).
-- [ ] GitHub lookup through `gh api repos/{owner}/{repo}/commits/{sha}/pulls`
-      as an argument-array child process with timeout and bounded output.
-      Accept only: merged, base = default branch, `merge_commit_sha` present
-      locally and an ancestor of the default branch. No token storage.
-- [ ] Squash/rebase landings: intersect the original commit's paths with the
-      landed commit's changed paths before inserting `episode_files`.
-- [ ] Pi adapter: trigger reconciliation in the background at `session_start`
-      and on first discovery of a repository; never await it in a tool path.
-- [ ] `context.for_paths`: route by the read file's repository; confirm the query
-      needs no change and still uses the `(repository_id, path)` index.
-- [ ] `madeleine_episode` / `madeleine_transcript`: authorize by commit or file
-      row in the caller's repository; label paths by repository in L2 output.
-- [ ] `status`: show unlanded vs landed counts and why lookups are skipped
-      (no `origin/HEAD`, no `gh`, not GitHub).
-- [ ] Replace `design.md` with the implemented design and remove
-      `design-next.md`; update READMEs.
+### Cleanup & Protocol v2 Client (`harnesses/pi`)
+- [ ] Delete `Capture` lifecycle choreography (`CaptureLifecycle` open/seal/finalize/abandon, `/tree` source/fallback/destination handling, live `recordMutation` RPCs, `madeleine-state-v1` JSONL persistence, and `/madeleine capture` / `/madeleine abandon` commands).
+- [ ] Update `rpc.ts` to protocol v2 methods (`repository.resolve`, `conversation.bump_compaction`, `episode.create`, `episode.sync_rebases`, `episode.list_pending`, `episode.publish`, `repository.reconcile`, `context.for_paths`, `episode.get`, `transcript.get`, `path.search`).
+- [ ] Remove `repository` from `requiredDoctorChecks` in `index.ts` so non-Git workspace roots stay enabled.
 
-## Fixture
+### Workspace Cache & Fast Read Path (`harnesses/pi/workspace.ts`, `index.ts`)
+- [ ] Implement lightweight in-memory workspace tracker:
+  - Fast local `.git` upward walk (cached by directory) to skip non-Git files with zero subprocesses.
+  - Cache `worktree_root -> { repository_id, last_head }` per session via `repository.resolve`.
+  - Track `touchedWorktreesThisTurn` (fed by `read`/`edit`/`write`/`bash` activity) and trigger background `repository.reconcile` the first time each repository is seen in a session.
+- [ ] Update `enrichRead` (`tool_result` for `read`):
+  - Resolve the **read file's** worktree/repository (not `ctx.cwd`).
+  - Call `context.for_paths` with `(repository_id, path, conversation_key, compaction_epoch, current_head)`.
+  - Deduplicate in memory by `episode_id` (not persisted to Pi JSONL); reset dedup set on `session_compact`.
+  - Render `<madeleine-context>` showing L1 (or commit subject fallback when `summary_status === "pending"`) and scope badge (`[branch]` / `[session]`) for non-landed Episodes.
 
-`Emidat/emidat-api#4932`, squash `a94f0376135b3de6b7f62cfe1bbd302878109d20`,
-original commits include `c6f56c5c58ead7ec85cdcf509d45c6a9e82f4b2c` and
-`b633b548a0ebdec9426e5ab46e043f6a69b12b84`. Use it only as the recorded API
-shape: tests use a local synthetic repository and a fake `gh` on `PATH`.
-No live organization access or private code in CI.
+### Lifecycle, Commit Observation & Compaction (`harnesses/pi/lifecycle.ts`, `transcript.ts`)
+- [ ] Extract canonical branch slices directly from `ctx.sessionManager.getBranch()`:
+  - Extract `user`, `assistant`, `branch_summary`, and `mutation` (`edit`/`write` with normalized `(repo, path)`) entries; strip thinking blocks, read outputs, file bodies, and recursive `<madeleine-context>` blocks.
+  - Boundary is always the latest previous Episode `boundary_cursor` that is an ancestor of the slice end (else branch start), so `/tree` navigation never mixes branches without needing any `/tree` hooks!
+- [ ] On `session_start`:
+  - Register conversation ID (Pi session UUID), restore `compaction_epoch` from SQLite if resuming, reconcile cwd repo (if any) in the background, and kick off background drain of all globally `pending` Episodes.
+- [ ] On `agent_settled` and `user_bash`:
+  - Check `HEAD` of touched worktrees against turn-start `HEAD`s.
+  - If `HEAD` moved: call `episode.create` (if the turn produced new commits + harness edits, or retroactive Tier 1 links) or `episode.sync_rebases` (if `HEAD` only moved due to `git rebase origin/main`).
+  - Kick off async in-process summarization for the newly created Episode without blocking Pi.
+- [ ] On `session_compact`:
+  - Locate the new `compaction` entry's `firstKeptEntryId`; walk the evicted prefix `(prev_boundary .. parent(firstKeptEntryId)]`.
+  - If the evicted prefix contains unsaved harness edits, call `episode.create` (Tier 1 uncommitted Episode) and kick off async summarization.
+  - Call `conversation.bump_compaction` and clear the in-memory `injectedEpisodeIDs` set so post-compaction reads can immediately retrieve pre-compaction Episodes.
+- [ ] On `session_shutdown`:
+  - Abort any in-flight background promises cleanly and return immediately (**zero LLM calls on shutdown**).
+
+### Fast Async Summarizer (`harnesses/pi/summary.ts`)
+- [ ] Simplify `summary.ts`: remove the 150-line multi-level hierarchical chunking loop (replace with a single bounded safety cap if an extreme slice ever exceeds the model window).
+- [ ] Rewrite the summary prompt to emphasize **why** (intent, rationale, invariants, rejected alternatives, tests, caveats) over restating diffs, including commit messages and modified paths as structured context.
+- [ ] Implement model selection:
+  1. `MADELEINE_SUMMARY_MODEL` override if set,
+  2. Authenticated fast/mid model for the active provider (`ctx.modelRegistry` — e.g. Anthropic Sonnet/Haiku, OpenAI Terra/Luna, Google Hydrogen/Flash),
+  3. Fallback to `ctx.model` with low/off thinking.
+- [ ] Run a single sequential in-process queue draining newly created Episodes + global `pending` Episodes from any prior session/cwd (one attempt per Episode per runtime, fail-open).
+
+### Tools & Commands (`harnesses/pi/*-tool.ts`, `commands.ts`, `render.ts`)
+- [ ] Update `madeleine_episode { episode_id }` (no `ctx.cwd` repo gate; render repo-labeled paths, commits, L2, and transcript turn count).
+- [ ] Update `madeleine_transcript { episode_id, query?, offset? }` (drop `transcript_id` and `compact`/`raw` view split; support FTS5 `query` and stable `offset` paging).
+- [ ] Add `madeleine_search { path, query }` (resolves path's repository and searches eligible Episodes via FTS5).
+- [ ] Update `/madeleine status` to show global pending/published Episode and unlanded/landed commit counts; remove `/madeleine capture` and `/madeleine abandon`.
 
 ## Validation
 
-- [ ] Direct landing (fast-forward and merge commit) without `gh`.
-- [ ] Squash landing; two Episodes landing through one squash commit.
-- [ ] File changed then reverted inside the PR is not indexed.
-- [ ] Unmerged PR, PR into a non-default base, merge SHA not fetched yet,
-      several PRs returned for one commit: only a verified one lands; others stay
-      unlanded and are retried.
-- [ ] Missing `gh`, auth failure, timeout, non-GitHub remote, missing
-      `origin/HEAD`: fail open, retried later, visible in `status`.
-- [ ] Episode spanning A and B: landing in A exposes no B paths.
-- [ ] Commit lands before its summary is published: context appears once published.
-- [ ] Unlanded and unassigned commits never appear in read context.
-- [ ] Concurrent reconciliation creates no duplicate rows.
-- [ ] Read path test asserts no Git-history, `gh`, or model invocation; query
-      plan check on a realistic fixture.
-- [ ] Full vertical slice: Bash commit → Episode → fake squash → reconcile →
-      read shows L1 → L2 and Transcript retrievable.
-- [ ] `make check`, Pi `npm run check`, `make pack-check`, Go race tests,
-      `git diff --check`.
-
-Manual, reported separately: live `gh` lookup against a real merged PR;
-authenticated Pi smoke test; Linux/macOS CI.
-
-## Out of scope
-
-Release branches, non-GitHub squash detection, revoking eligibility after
-default-branch rewrites, rename following, Git hooks to trigger reconciliation.
+- [ ] **Non-Git multi-repo workspace:** Pi launched in a parent directory containing repos A and B stays enabled; edits/commits in A and B produce one Episode; `read` routes by file repo; `madeleine_episode` works from the non-Git cwd.
+- [ ] **Commit-before-compact live recall:** Agent edits `a.ts`, commits `C1`, compacts (`session_compact`), then reads `a.ts` → immediately receives `E1` L1 (and `madeleine_transcript` FTS5 query returns pre-compaction turns); reading `a.ts` *before* compaction does not echo `E1`.
+- [ ] **Compaction without commit (Tier 1 → Tier 2 → Tier 3):** Agent edits `a.ts`, compacts (creates Tier 1 Episode `E1`), reads `a.ts` (sees `E1` in same conversation, hidden from another session), later commits `C1` (retroactively links `E1`), then lands on `origin/HEAD` (visible to all sessions).
+- [ ] **`git rebase origin/main` in Pi:** Rebase updates `current_sha` with zero bogus Episodes and preserves Tier 2 + Tier 3 landing.
+- [ ] **Instant exit & cross-session recovery:** Killing/quitting Pi while a summary is in flight exits immediately; starting a *new* Pi session in a *different* cwd drains the pending Episode in the background.
+- [ ] **Deduplication:** Reading 5 files from the same Episode injects its L1 once; compaction resets dedup so re-reading after compaction re-injects.
+- [ ] **`/tree` branching:** Navigating to another branch and committing includes only that branch's entries (zero `/tree` hooks needed).
+- [ ] **E2E & checks:** Updated `test/e2e/pi_mvp.test.ts` running against the real compiled `madeleine` binary, `npm --prefix harnesses/pi run check`, `make check`, `make pack-check`, `git diff --check`.
+- [ ] Manual smoke check with real Pi (Step 0 + commit-before-compact + fast summary model quality check on Haiku/Luna vs. Sonnet/Terra/Hydrogen).

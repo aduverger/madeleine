@@ -1,104 +1,88 @@
-# Plan 13 — session-scoped, commit-anchored Episodes
+# Plan 13 — v0.2 Go Core, 3-Tier Visibility, Rebase/Squash Landing, FTS5 & MCP
 
-Status: proposed, first of two PRs. No implementation has begun.
-Design authority: [design-next.md](design-next.md) — read it fully first
-(§5.1, §5.2, §5.5–5.7 are implemented here).
+- **Status:** proposed (PR 1 of 3)
+- **Design authority:** [design.md](design.md) (§3–§9)
 
 ## Outcome
 
-A Pi session, in any cwd, that makes commits through its Bash tool produces one
-Episode per settled agent run. The Episode has a stored Transcript, L1/L2, and
-commit rows with changed paths, across any number of repositories. The Capture
-lifecycle is gone. Nothing new is injected on reads until Plan 14.
-
-## Read before changing
-
-- `harnesses/pi/lifecycle.ts`, `state.ts`, `recovery.ts`, `summary.ts`,
-  `transcript.ts`, `commands.ts`, `index.ts` — current choreography.
-- `internal/madeleine/{capture,episode,context,repository,types}.go`,
-  `internal/store/migrations/00{1,2,3}_*.sql`, `internal/rpc/methods.go`.
-- Pi docs `docs/extensions.md`: `tool_call`, `tool_result`, `agent_settled`,
-  `session_start`, parallel tool mode.
-
-## Step 0 — feasibility check (before any schema work)
-
-In a disposable repository with real Pi, confirm:
-
-- [ ] `tool_call` for `bash` fires before execution and `tool_result` after, for
-      success, non-zero exit, timeout, and abort.
-- [ ] `agent_settled` fires once per user prompt after retries/compaction, and
-      also for an aborted run.
-- [ ] `git commit`, `git -C other commit`, `cd other && git commit`, and
-      `git commit --amend` are each seen as a `HEAD` change in a known worktree.
-- [ ] `git pull` / `git checkout other-branch` in a Bash call yield no observed
-      commits (committer-time filter).
-
-If any fails, stop and report; do not substitute heuristics.
+A clean v0.2 Go application and SQLite store with:
+- Two core objects (`Conversation`, `Episode`) and zero `Capture` tables or RPCs.
+- Fast read path (read-only repository alias lookup + read-first WAL verification, no write lock on reads).
+- 3-tier exact-path visibility (session-live → branch-local `HEAD` ancestor → landed on `origin/HEAD`) with anti-echo compaction-epoch filtering and pending-summary fallback.
+- Rebase-resilient commit tracking (`git patch-id --stable` + `(author_email, author_date, subject)`) and GitHub squash-merge landing (including external-rebase branch fallback and landed-diff path intersection).
+- SQLite FTS5 verbatim transcript search (`transcript.get` with `query` and `path.search`).
+- Shared stdio MCP server (`madeleine mcp`) exposing `madeleine_episode`, `madeleine_transcript`, and `madeleine_search`.
+- Clean schema reset (no v0.1 migration baggage).
 
 ## Work
 
-Storage and core (Go):
+### Storage & Schema (`internal/store`)
+- [ ] Replace `001_store.sql`–`003_episodes.sql` with a clean `001_init.sql` implementing the v0.2 schema (`repositories`, `repository_aliases`, `conversations`, `episodes`, `episode_entries`, `episode_entries_fts` with FTS5 triggers, `episode_files`, `episode_commits`) and partial indexes from [design.md](design.md) §8.
+- [ ] Update `Open` in `internal/store/database.go` to check `PRAGMA journal_mode` read-only first and only issue `PRAGMA journal_mode = WAL` when not already WAL.
+- [ ] Implement read-only `FindRepositoryIDByAlias` (no `BEGIN IMMEDIATE` write lock on cache hit) and `PersistRepository` write path on miss.
+- [ ] Delete all `Capture` store methods and records (`internal/store/capture.go`, `internal/store/transcript.go`).
+- [ ] Implement store queries for:
+  - `UpsertConversation`, `BumpCompactionEpoch`
+  - `CreateEpisode` (atomic insert of `episodes`, `episode_entries`, `episode_files`, `episode_commits`, idempotent on `(conversation_id, boundary_cursor)`)
+  - `LinkCommitToEpisodes` / `UpdateCommitCurrentSHA` (for rebase tracking and retroactive Tier 1 linking)
+  - `ListPendingEpisodes` (global oldest-first, returning episode metadata + entries + files + commits in one query)
+  - `PublishEpisodeSummary` (set `l1`, `l2`, `summary_status = 'published'`, `published_at`)
+  - `ListUnlandedCommits` (bounded batch per repo, least recently checked first) and `MarkCommitLanded` (atomic update of `landed_sha` + `episode_files.landed = 1` for intersected paths)
+  - `EligibleEpisodesForPaths` (Tier 3 landed partial-index query + Tier 1/2 unlanded candidates)
+  - `GetEpisodeDetail` (by `episode_id`, with paths labeled by repository)
+  - `SearchEpisodeEntriesFTS` and `PageEpisodeEntries` (with ±1 neighbor expansion for FTS5 matches)
+  - `SearchEligiblePathsFTS` (FTS5 restricted to a given set of eligible `episode_id`s)
+  - `StatusSummary` (counts of conversations, pending/published episodes, unlanded/landed commits).
 
-- [ ] Numbered migration to the logical schema in design §5.5, following §5.6.
-      SQLite table rebuilds are expected; run with foreign keys handled per
-      SQLite's documented rebuild procedure. Preserve every existing ID.
-- [ ] Core operations (each one short transaction, idempotent):
-      record observed commits with paths; create Episode request (store
-      Transcript + assign unassigned commits + boundary); publish summary;
-      list pending requests; list unassigned commits for a conversation.
-- [ ] Git helpers through existing `gitcmd`: worktree root + repository identity
-      for a path, `HEAD`, commits in `old..new` with committer time, changed paths.
-- [ ] RPC: add methods for the above, plus repository resolution for a path.
-      Remove Capture methods. Bump the protocol version; the adapter and binary
-      ship together at one version, so no compatibility shim.
-- [ ] `doctor`/`status` report conversations, pending requests, commits
-      (unassigned / unlanded / landed), and legacy counts.
+### Git & GitHub Helpers (`internal/gitcmd`)
+- [ ] Add argument-array helpers (no shell interpolation, bounded output, timeouts):
+  - `HeadSHA(worktree)`, `CurrentBranch(worktree)`, `OriginDefaultRef(worktree)` (`refs/remotes/origin/HEAD`)
+  - `CommitsBetween(worktree, oldSHA, newSHA, limit)` returning `(sha, author_email, author_date, subject)`
+  - `PatchID(worktree, sha)` via piped `git diff-tree -p --root <sha>` → `git patch-id --stable`
+  - `ChangedPaths(worktree, sha)` via `git diff-tree --no-commit-id --name-only -r -m --first-parent <sha>`
+  - `IsAncestor(worktree, ancestorSHA, descendantRef)` via `git merge-base --is-ancestor`
+  - `OriginGitHubRepo(origin)` parsing HTTPS/SSH GitHub URLs into `(owner, repo)` (anything else = non-GitHub).
+- [ ] Add `gh api` helper (argument-array `exec.CommandContext`, timeout, bounded stdout, fail-open):
+  - `FindMergedPRForCommit(owner, repo, sha, defaultBranch)` → `repos/{owner}/{repo}/commits/{sha}/pulls`
+  - `FindMergedPRForBranchCommit(owner, repo, branch, defaultBranch, authorEmail, authorDate, subject)` → closed PRs on `head={owner}:{branch}` (max 5) + `pulls/{number}/commits` fingerprint match.
 
-Pi adapter:
+### Application Service (`internal/madeleine`)
+- [ ] Delete `capture.go` and `transcript.go` legacy logic; implement clean v0.2 `Service` operations matching [design.md](design.md) §9:
+  - `ResolveRepository` (read-first lookup, write tx only on miss)
+  - `BumpCompactionEpoch`
+  - `CreateEpisode` (normalizes multi-repo paths via `repopath`, computes commit fingerprints when commits are passed, runs local rebase matching, retroactively links matching uncommitted Tier 1 Episodes in the same Conversation)
+  - `SyncRebases` (checks `origin/HEAD..HEAD` against unlanded `episode_commits`, updates `current_sha` on `patch_id` or `(author_email, author_date, subject)` match)
+  - `ListPendingEpisodes`, `PublishEpisodeSummary`
+  - `ReconcileRepository` (bounded batch, 3-step landing: direct ancestry → `commits/{sha}/pulls` → branch fallback, path intersection with `ChangedPaths(landed_sha)`)
+  - `ContextForPaths` (3-tier visibility: Tier 3 direct SQLite, Tier 2 `IsAncestor` on unlanded candidates cached per call, Tier 1 same-conversation; anti-echo suppression for current `(conversation_id, compaction_epoch)`; newest 5; pending fallback to commit subject)
+  - `GetEpisode`, `GetTranscript` (FTS5 query or paged), `SearchPath` (resolves path's repo + eligible Episodes, runs FTS5).
 
-- [ ] Session enabled regardless of cwd being a Git repository. Known-worktree
-      cache fed by cwd and `read`/`edit`/`write` paths.
-- [ ] Bash window observer (design §5.1). Fail-open: any error records nothing
-      and never affects the tool result.
-- [ ] `agent_settled` handler (design §5.2); also run the same check at
-      `session_start` for commits left unassigned by a crash.
-- [ ] Reuse the Transcript builder, sanitizer, and summary pipeline unchanged in
-      behavior: authenticated Pi model, fresh UUIDv7 call IDs,
-      `cacheRetention: "none"`, 30 s timeout, strict `{l1,l2}`, 400-character L1,
-      hierarchical budgeting.
-- [ ] Recovery: retry any pending request from stored Transcript, independent of
-      session and cwd; keep oldest-first, one attempt per runtime, cancellation.
-- [ ] Delete lifecycle choreography listed in design §5.7. Replace persisted
-      extension state with: conversation ID and injection deduplication only.
-      Read released state once for restoration.
-- [ ] Commands: keep `status`, `doctor`; remove `capture`, `abandon`.
-- [ ] Update `design.md` only when this PR's behavior is real; keep `README`s
-      accurate about what is and is not injected until Plan 14.
+### CLI, RPC v2 & Shared MCP Server (`internal/rpc`, `internal/mcp`, `internal/cli`)
+- [ ] Bump RPC protocol to version 2 and wire the 11 methods in [design.md](design.md) §9; remove all `capture.*` methods.
+- [ ] Update `madeleine doctor` so missing Git repo at `--repo` is informational (`workspace mode`), never a failure.
+- [ ] Add `madeleine status [--json]` showing episode counts (published/pending), commit counts (unlanded/landed), and repository count.
+- [ ] Implement `madeleine mcp` (`internal/mcp`): minimal stdio JSON-RPC 2.0 MCP server (zero heavy framework needed, or vetted lightweight package) exposing:
+  - `madeleine_episode { episode_id }`
+  - `madeleine_transcript { episode_id, query?, offset? }`
+  - `madeleine_search { path, query }`
+  with consistent untrusted-data XML wrapping and output-size bounds.
 
 ## Validation
 
-- [ ] Migration test on a fixture with the released schema: published,
-      pending, open, abandoned Captures, and one external session ID present in
-      two repositories. IDs, summaries, Transcripts intact; old Episode still
-      returned by `context.for_paths`.
-- [ ] Bash window: commit, amend, two commits in one call, commits in two
-      repositories in one call, pull/checkout produce none, >50 produce none,
-      parallel sibling calls record once, failing command after a commit records it.
-- [ ] Two Conversations racing on one commit: exactly one owner.
-- [ ] Settle with no commits creates nothing. Settle twice creates one Episode.
-- [ ] Summary failure → retried and published from a different cwd/session.
-- [ ] Crash before settle → next start of the same session creates the Episode.
-- [ ] `/tree` to another branch then commit: evidence contains only that branch.
-- [ ] Non-Git cwd with repositories A and B: one Conversation, one Episode,
-      commits and paths labeled per repository; identical relative paths do not collide.
-- [ ] Real Go/SQLite/Git vertical slice in `test/e2e`, concurrency test updated.
-- [ ] `make check`, Pi `npm run check`, `make pack-check`, Go race tests,
-      `git diff --check`.
-
-Manual, reported separately: authenticated Pi smoke test of Step 0 scenarios;
-Linux/macOS CI.
-
-## Review criteria
-
-The diff should be net-negative in adapter lifecycle code. No renamed Capture
-state machine, no hook installer, no path recording from tool results.
+- [ ] **Schema & FTS5:** creating an Episode indexes `episode_entries_fts`; FTS5 query returns matched turns + ±1 neighbor; deleting/cascading cleans up FTS5 cleanly.
+- [ ] **3-tier visibility & anti-echo:**
+  - Same-session uncommitted Episode is hidden in its own `compaction_epoch`, immediately visible after `BumpCompactionEpoch`, and hidden from other Conversations.
+  - Branch-local committed Episode is visible when `commit_sha` is an ancestor of `HEAD` (including in a *different* Conversation on the same branch) and hidden on `main` or sibling branches.
+  - Landed Episode is visible via pure SQLite (test asserts zero `git` calls on Tier 3 read with no unlanded candidates).
+  - Pending Episode read immediately after compaction returns commit-subject fallback; once published, returns `l1`.
+- [ ] **Rebase & squash-merge survival (real local Git repos + fake `gh` on `PATH`):**
+  - `git rebase origin/main` (clean rebase → `patch_id` match) updates `current_sha`, creates no duplicate Episode, preserves Tier 2 visibility, and lands after fake GitHub squash-merge.
+  - Conflict-resolved `git rebase origin/main` (`patch_id` differs → `(author_email, author_date, subject)` match) updates `current_sha` and lands.
+  - In-session `git commit --amend` with new edits links both old and new Episodes to the amended SHA.
+  - External rebase + force-push + GitHub squash-merge (where `SyncRebases` never ran) lands via the `head={owner}:{branch}` + PR commit fingerprint fallback.
+  - Reused branch name with a different author/date/subject does **not** false-positive.
+  - File modified in an Episode and later reverted before PR merge stays `landed = 0` after squash landing.
+  - Missing `gh`, auth failure, timeout, non-GitHub origin, and missing `origin/HEAD` fail open silently.
+- [ ] **Multi-repo workspace:** one Episode spanning repos A and B stores independent `(repo_id, path)` rows; landing in A exposes no B paths; `episode.get` labels paths by repo without needing a cwd repo.
+- [ ] **MCP server:** stdio initialize, `tools/list`, and `tools/call` for all three tools with escaping and pagination tests.
+- [ ] **Concurrency & quality gates:** updated `test/e2e/concurrency_test.go` (concurrent Tier 3 reads + Episode creation + landing reconciliation), `go test -race ./...`, `make check` (Go), `git diff --check`.
