@@ -1,356 +1,349 @@
+import { uuidv7 } from "@earendil-works/pi-ai";
 import {
+  isBashToolResult,
   isEditToolResult,
+  isReadToolResult,
   isWriteToolResult,
   type ExtensionAPI,
   type ExtensionContext,
-  type SessionBeforeTreeEvent,
-  type SessionShutdownEvent,
+  type SessionCompactEvent,
   type SessionStartEvent,
-  type SessionTreeEvent,
   type ToolResultEvent,
+  type UserBashEvent,
 } from "@earendil-works/pi-coding-agent";
-import { access } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
-import {
-  PendingCaptureRecovery,
-  type RecoveryFinalizer,
-} from "./recovery.ts";
-import type { Capture, FinalizationDraft } from "./rpc.ts";
-import { extractCaptureTranscript, type TranscriptInput } from "./transcript.ts";
-import { PiState, type ConversationIdentity } from "./state.ts";
-import {
-  EpisodeFinalizer,
-  type EpisodeFinalization,
-  type SummaryClient,
-} from "./summary.ts";
+import { renderFileContext } from "./render.ts";
+import type {
+  ContextRequest,
+  Conversation,
+  CreateEpisodeRequest,
+  CreateEpisodeResult,
+  EpisodeCommitInput,
+  EpisodeFileInput,
+  FileContext,
+  SyncRebasesResult,
+} from "./rpc.ts";
+import { SummaryQueue, type SummaryClient } from "./summary.ts";
+import { extractBranchSlice, findCompactionEvictedLeafID } from "./transcript.ts";
+import { resolvePiToolPath, WorkspaceTracker, type WorkspaceClient } from "./workspace.ts";
 
-const writeRefreshIntervalMs = 30_000;
-const unicodeSpaces = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+const commitClockToleranceMs = 5_000;
 
-export type FinalizationOutcome = EpisodeFinalization | {
-  captureID: string;
-  status: "pending";
-};
-
-export interface RolloverResult {
-  finalization: FinalizationOutcome;
-  startedCaptureID: string;
+export interface LifecycleClient extends SummaryClient, WorkspaceClient {
+  bumpCompaction(externalID: string, signal?: AbortSignal): Promise<Conversation>;
+  createEpisode(request: CreateEpisodeRequest, signal?: AbortSignal): Promise<CreateEpisodeResult>;
+  syncRebases(repositoryRoot: string, externalID?: string, signal?: AbortSignal): Promise<SyncRebasesResult>;
+  contextForPaths(request: ContextRequest, signal?: AbortSignal): Promise<FileContext[]>;
 }
 
-export type CaptureFinalizer = RecoveryFinalizer;
-
-export interface CaptureClient extends SummaryClient {
-  startCapture(
-    repositoryRoot: string,
-    externalID: string,
-    startCursor: string,
-    signal?: AbortSignal,
-  ): Promise<Capture>;
-  getCapture(captureID: string, signal?: AbortSignal): Promise<Capture>;
-  listPendingCaptures(
-    repositoryRoot: string,
-    externalID?: string,
-    signal?: AbortSignal,
-  ): Promise<Capture[]>;
-  recordWrite(captureID: string, path: string, signal?: AbortSignal): Promise<void>;
-  abandonCapture(captureID: string, signal?: AbortSignal): Promise<void>;
-  sealCapture(
-    captureID: string,
-    endCursor: string,
-    transcript?: TranscriptInput,
-    signal?: AbortSignal,
-  ): Promise<FinalizationDraft>;
-}
-
-export class CaptureLifecycle {
-  private repositoryRoot = "";
-  private conversation: ConversationIdentity | undefined;
-  private captureID: string | undefined;
+export class MadeleineLifecycle {
+  private externalID = "";
+  private turnStartedAtMs = 0;
   private workController = new AbortController();
-  private readonly lastPersistedWriteAtByPath = new Map<string, number>();
-  private readonly writePathsInFlight = new Set<string>();
-  private readonly sentNotifications = new Set<string>();
-  private replaceCaptureAfterTree = false;
-
-  private readonly finalizer: CaptureFinalizer;
-  private readonly recovery: PendingCaptureRecovery;
+  private readonly boundaryCursors = new Set<string>();
+  private readonly injectedEpisodeIDs = new Set<string>();
+  private readonly summaryQueue: SummaryQueue;
 
   constructor(
-    private readonly client: CaptureClient,
-    private readonly state: PiState,
+    private readonly client: LifecycleClient,
+    readonly workspace: WorkspaceTracker,
     private readonly ensureReady: (ctx: ExtensionContext) => Promise<boolean>,
-    private readonly monotonicNow: () => number = () => performance.now(),
-    finalizer?: CaptureFinalizer,
+    private readonly isEnabled: () => boolean,
+    private readonly nowMs: () => number = () => Date.now(),
+    summaryQueue?: SummaryQueue,
   ) {
-    this.finalizer = finalizer ?? new EpisodeFinalizer(client);
-    this.recovery = new PendingCaptureRecovery(client, this.finalizer);
+    this.summaryQueue = summaryQueue ?? new SummaryQueue(client);
   }
 
   register(pi: ExtensionAPI): void {
-    pi.on("session_start", (event, ctx) => this.start(event, ctx));
-    pi.on("tool_result", (event, ctx) => this.recordMutation(event, ctx));
-    pi.on("session_before_tree", (event, ctx) => this.beforeTree(event, ctx));
-    pi.on("session_tree", (event, ctx) => this.afterTree(event, ctx));
-    pi.on("session_shutdown", (event, ctx) => this.shutdown(event, ctx));
+    pi.on("session_start", (event, ctx) => this.onSessionStart(event, ctx));
+    pi.on("before_agent_start", async (_event, ctx) => {
+      await this.onBeforeAgentStart(ctx);
+      return undefined;
+    });
+    pi.on("tool_result", (event, ctx) => this.onToolResult(event, ctx));
+    pi.on("user_bash", (event) => {
+      this.onUserBash(event);
+      return undefined;
+    });
+    pi.on("agent_settled", (_event, ctx) => this.onAgentSettled(ctx));
+    pi.on("session_compact", (event, ctx) => this.onSessionCompact(event, ctx));
+    pi.on("session_shutdown", () => this.onSessionShutdown());
   }
 
-  currentCaptureID(): string | undefined {
-    return this.captureID;
+  currentExternalID(): string {
+    return this.externalID;
   }
 
-  clearCurrentCapture(captureID: string): void {
-    if (this.captureID !== captureID) return;
-    this.captureID = undefined;
-    this.state.clearCapture();
+  async waitForSummaryIdle(): Promise<void> {
+    await this.summaryQueue.waitForIdle();
   }
 
-  async rollover(ctx: ExtensionContext): Promise<RolloverResult> {
-    const captureID = this.captureID;
-    if (!captureID) throw new Error("Madeleine has no active Capture");
-
-    this.workController.abort();
-    try {
-      const finalization = await this.sealAndFinalize(captureID, ctx);
-      this.resetCaptureWork();
-      await this.createCapture(ctx);
-      if (!this.captureID) throw new Error("Madeleine could not start a replacement Capture");
-      return { finalization, startedCaptureID: this.captureID };
-    } catch (error) {
-      if (this.captureID) this.workController = new AbortController();
-      throw error;
-    }
-  }
-
-  private async start(event: SessionStartEvent, ctx: ExtensionContext): Promise<void> {
+  private async onSessionStart(_event: SessionStartEvent, ctx: ExtensionContext): Promise<void> {
     if (!(await this.ensureReady(ctx))) return;
 
-    this.repositoryRoot = ctx.cwd;
-    this.conversation = this.state.initialize(ctx, event.reason);
-    this.captureID = undefined;
-    this.replaceCaptureAfterTree = false;
-    this.resetCaptureWork();
+    this.workController.abort();
+    this.workController = new AbortController();
+    this.summaryQueue.stop();
+    this.workspace.reset();
+    this.boundaryCursors.clear();
+    this.injectedEpisodeIDs.clear();
+
+    this.externalID = ctx.sessionManager.getSessionFile()
+      ? ctx.sessionManager.getSessionId()
+      : uuidv7();
+    this.turnStartedAtMs = this.nowMs();
+
+    // Observe cwd repo if it is a Git repository (triggers background reconciliation).
+    void this.workspace
+      .resolveForPath(ctx.cwd, this.workController.signal, this.workController.signal)
+      .catch(() => undefined);
+
+    // Drain any pending summaries globally from previous sessions/cwds in the background.
+    this.summaryQueue.enqueueDrain(ctx);
+  }
+
+  private async onBeforeAgentStart(ctx: ExtensionContext): Promise<void> {
+    if (!this.isEnabled() || !this.externalID) return;
+
+    if (this.workspace.consumeUserBashDirty()) {
+      await this.observeCommitsAndRebases(ctx);
+    }
+    await this.workspace.refreshHeadSnapshots();
+    this.turnStartedAtMs = this.nowMs();
+  }
+
+  private async onToolResult(
+    event: ToolResultEvent,
+    ctx: ExtensionContext,
+  ): Promise<{ content: ToolResultEvent["content"] } | undefined> {
+    if (!this.isEnabled() || !this.externalID) return;
+
+    if (!event.isError && isReadToolResult(event)) {
+      return this.enrichRead(event, ctx);
+    }
+
+    if (!event.isError && (isEditToolResult(event) || isWriteToolResult(event))) {
+      const inputPath = event.input.path;
+      if (typeof inputPath === "string" && inputPath.length > 0) {
+        try {
+          const resolved = await resolvePiToolPath(inputPath, ctx.cwd);
+          await this.workspace.markPathTouched(
+            resolved,
+            this.workController.signal,
+            this.workController.signal,
+          );
+        } catch {
+          // Fail open.
+        }
+      }
+      return;
+    }
+
+    if (isBashToolResult(event)) {
+      this.workspace.markAllKnownTouched();
+      void this.workspace
+        .markPathTouched(ctx.cwd, this.workController.signal, this.workController.signal)
+        .catch(() => undefined);
+    }
+    return undefined;
+  }
+
+  private onUserBash(event: UserBashEvent): void {
+    if (!this.isEnabled() || !this.externalID) return;
+    this.workspace.markUserBashDirty(event.cwd);
+  }
+
+  private async onAgentSettled(ctx: ExtensionContext): Promise<void> {
+    if (!this.isEnabled() || !this.externalID) return;
+    await this.observeCommitsAndRebases(ctx);
+  }
+
+  private async onSessionCompact(event: SessionCompactEvent, ctx: ExtensionContext): Promise<void> {
+    if (!this.isEnabled() || !this.externalID) return;
 
     try {
-      await this.resumeOrCreate(ctx);
-      if (this.captureID && this.conversation) {
-        this.recovery.start(
-          this.repositoryRoot,
-          this.conversation.externalID,
-          this.captureID,
-          ctx,
-          (message) => {
-            if (ctx.hasUI) ctx.ui.notify(message, "warning");
-          },
-        );
+      // Flush any !git commit / !git rebase executed right before /compact first.
+      if (this.workspace.consumeUserBashDirty()) {
+        await this.observeCommitsAndRebases(ctx);
       }
+
+      const allEntries = ctx.sessionManager.getEntries();
+      const evictedLeafID = findCompactionEvictedLeafID(
+        allEntries,
+        event.compactionEntry.firstKeptEntryId,
+      );
+      const slice = extractBranchSlice(allEntries, this.boundaryCursors, evictedLeafID);
+      if (slice && slice.mutatedPaths.length > 0) {
+        const files = await this.resolveMutatedFiles(slice.mutatedPaths, ctx.cwd);
+        if (files.length > 0) {
+          await this.client.createEpisode(
+            {
+              conversation_key: { harness: "pi", external_id: this.externalID },
+              boundary_cursor: slice.boundaryCursor,
+              started_at: slice.startedAt,
+              ended_at: slice.endedAt,
+              entries: slice.entries,
+              files,
+            },
+            this.workController.signal,
+          );
+          this.boundaryCursors.add(slice.boundaryCursor);
+          this.summaryQueue.enqueueDrain(ctx);
+        }
+      }
+
+      await this.client.bumpCompaction(this.externalID, this.workController.signal);
     } catch {
-      this.notifyOnce(ctx, "start", "Madeleine could not start write capture for this run.");
+      // Fail open: never block compaction.
+    } finally {
+      this.injectedEpisodeIDs.clear();
     }
   }
 
-  private async resumeOrCreate(ctx: ExtensionContext): Promise<void> {
-    const persistedCaptureID = this.state.currentCaptureID();
-    const openCaptures = await this.openCapturesForConversation();
-    if (openCaptures.length === 1) {
-      const captureID = openCaptures[0]!.id;
-      if (captureID !== persistedCaptureID) this.state.attachCapture(captureID);
-      this.captureID = captureID;
-      return;
-    }
-    if (openCaptures.length > 1) {
-      this.notifyOnce(ctx, "open-conflict", "Madeleine found multiple open Captures; write capture is disabled.");
-      return;
-    }
-    await this.createCapture(ctx);
+  private onSessionShutdown(): void {
+    // Instant exit: abort in-flight background work, zero LLM calls on shutdown.
+    this.workController.abort();
+    this.summaryQueue.stop();
   }
 
-  private async createCapture(ctx: ExtensionContext, startCursor?: string): Promise<void> {
-    if (!this.conversation) return;
-    const capture = await this.client.startCapture(
-      this.repositoryRoot,
-      this.conversation.externalID,
-      startCursor ?? this.state.ensureCursor(ctx),
-      this.workController.signal,
-    );
-    this.state.attachCapture(capture.id);
-    this.captureID = capture.id;
-  }
-
-  private async openCapturesForConversation(): Promise<Capture[]> {
-    if (!this.conversation) return [];
-    const captures = await this.client.listPendingCaptures(
-      this.repositoryRoot,
-      this.conversation.externalID,
-      this.workController.signal,
-    );
-    return captures.filter((capture) => capture.status === "open");
-  }
-
-  private async recordMutation(event: ToolResultEvent, ctx: ExtensionContext): Promise<void> {
-    if (
-      !this.captureID ||
-      event.isError ||
-      (!isEditToolResult(event) && !isWriteToolResult(event))
-    ) {
-      return;
-    }
-
+  private async enrichRead(
+    event: ToolResultEvent,
+    ctx: ExtensionContext,
+  ): Promise<{ content: ToolResultEvent["content"] } | undefined> {
     const inputPath = event.input.path;
     if (typeof inputPath !== "string" || inputPath.length === 0) return;
 
-    let path: string;
+    let resolvedPath: string;
     try {
-      path = await resolvePiToolPath(inputPath, ctx.cwd);
+      resolvedPath = await resolvePiToolPath(inputPath, ctx.cwd);
     } catch {
       return;
     }
 
-    const now = this.monotonicNow();
-    const lastPersistedAt = this.lastPersistedWriteAtByPath.get(path);
-    if (
-      this.writePathsInFlight.has(path) ||
-      (lastPersistedAt !== undefined && now - lastPersistedAt < writeRefreshIntervalMs)
-    ) {
-      return;
-    }
-
-    this.writePathsInFlight.add(path);
-    try {
-      await this.client.recordWrite(this.captureID, path, this.workController.signal);
-      this.lastPersistedWriteAtByPath.set(path, this.monotonicNow());
-    } catch {
-      this.notifyOnce(ctx, "record-write", "Madeleine could not record a file write.");
-    } finally {
-      this.writePathsInFlight.delete(path);
-    }
-  }
-
-  private async beforeTree(
-    event: SessionBeforeTreeEvent,
-    ctx: ExtensionContext,
-  ): Promise<{ cancel: true } | undefined> {
-    this.replaceCaptureAfterTree = false;
-    const captureID = this.captureID;
-    if (!captureID) return;
-
-    try {
-      if (!event.preparation.oldLeafId) throw new Error("Pi tree navigation has no source leaf");
-
-      this.workController.abort();
-      const result = await this.sealAndFinalize(
-        captureID,
-        ctx,
-        event.preparation.oldLeafId,
-        event.signal,
-      );
-      if (result.status === "pending") {
-        this.notifyOnce(ctx, "tree-summary", "Madeleine preserved the Capture, but its Episode remains pending.");
-      }
-      this.resetCaptureWork();
-      await this.createCapture(ctx, event.preparation.oldLeafId);
-      this.replaceCaptureAfterTree = true;
-    } catch {
-      if (this.captureID) this.workController = new AbortController();
-      this.notifyOnce(ctx, "tree-seal", "Madeleine could not preserve the current Capture; tree navigation was cancelled.");
-      return { cancel: true };
-    }
-  }
-
-  private async afterTree(event: SessionTreeEvent, ctx: ExtensionContext): Promise<void> {
-    if (!this.replaceCaptureAfterTree) return;
-    this.replaceCaptureAfterTree = false;
-    const sourceCaptureID = this.captureID;
-    try {
-      if (sourceCaptureID) {
-        await this.client.abandonCapture(sourceCaptureID, ctx.signal);
-        this.clearCurrentCapture(sourceCaptureID);
-      }
-      this.resetCaptureWork();
-      const startCursor = event.summaryEntry
-        ? event.summaryEntry.parentId ?? event.summaryEntry.id
-        : event.newLeafId ?? undefined;
-      await this.createCapture(ctx, startCursor);
-    } catch {
-      this.notifyOnce(ctx, "tree-start", "Madeleine could not start write capture on the selected branch.");
-    }
-  }
-
-  private async shutdown(event: SessionShutdownEvent, ctx: ExtensionContext): Promise<void> {
-    this.workController.abort();
-    await this.recovery.stop();
-    if (event.reason === "reload" || !this.captureID) return;
-
-    try {
-      const result = await this.sealAndFinalize(this.captureID, ctx);
-      if (result.status === "pending") {
-        this.notifyOnce(ctx, "summary", "Madeleine could not publish the sealed Capture; it remains pending.");
-      }
-    } catch {
-      this.notifyOnce(ctx, "seal", "Madeleine could not seal the current Capture; it remains recoverable.");
-    }
-  }
-
-  private async sealAndFinalize(
-    captureID: string,
-    ctx: ExtensionContext,
-    endCursor = this.state.ensureCursor(ctx),
-    signal = ctx.signal,
-  ): Promise<FinalizationOutcome> {
-    const capture = await this.client.getCapture(captureID, signal);
-    const transcript = extractCaptureTranscript(
-      ctx.sessionManager.getEntries(),
-      capture.start_cursor,
-      endCursor,
+    const worktree = await this.workspace.resolveForPath(
+      resolvedPath,
+      ctx.signal,
+      this.workController.signal,
     );
-    const draft = await this.client.sealCapture(captureID, endCursor, transcript, signal);
-    this.clearCurrentCapture(captureID);
+    if (!worktree) return;
+
     try {
-      return await this.finalizer.finalize(draft, ctx, signal);
+      const contexts = await this.client.contextForPaths(
+        {
+          repository_id: worktree.repositoryID,
+          repository_root: worktree.worktreeRoot,
+          paths: [resolvedPath],
+          conversation_key: { harness: "pi", external_id: this.externalID },
+        },
+        ctx.signal,
+      );
+      const context = contexts[0];
+      if (!context || context.episodes.length === 0) return;
+
+      const unseenEpisodes = context.episodes.filter(
+        (episode) => !this.injectedEpisodeIDs.has(episode.episode_id),
+      );
+      if (unseenEpisodes.length === 0) return;
+
+      const block = renderFileContext({ path: context.path, episodes: unseenEpisodes });
+      if (!block) return;
+
+      for (const episode of unseenEpisodes) {
+        this.injectedEpisodeIDs.add(episode.episode_id);
+      }
+      return {
+        content: [...event.content, { type: "text", text: block }],
+      };
     } catch {
-      return { captureID, status: "pending" };
+      return;
     }
   }
 
-  private resetCaptureWork(): void {
-    this.workController.abort();
-    this.workController = new AbortController();
-    this.lastPersistedWriteAtByPath.clear();
-    this.writePathsInFlight.clear();
-  }
-
-  private notifyOnce(ctx: ExtensionContext, key: string, message: string): void {
-    if (!ctx.hasUI || this.sentNotifications.has(key)) return;
-    this.sentNotifications.add(key);
-    ctx.ui.notify(message, "warning");
-  }
-}
-
-export async function resolvePiToolPath(inputPath: string, cwd: string): Promise<string> {
-  let path = inputPath.replace(unicodeSpaces, " ");
-  if (path.startsWith("@")) path = path.slice(1);
-  if (path.startsWith("file://")) path = fileURLToPath(path);
-  if (path === "~") path = homedir();
-  if (path.startsWith("~/")) path = join(homedir(), path.slice(2));
-
-  const resolved = resolve(cwd, path);
-  const decomposed = resolved.normalize("NFD");
-  const candidates = [
-    resolved,
-    resolved.replace(/ (AM|PM)\./gi, "\u202F$1."),
-    decomposed,
-    resolved.replaceAll("'", "’"),
-    decomposed.replaceAll("'", "’"),
-  ];
-  for (const candidate of candidates) {
+  private async observeCommitsAndRebases(ctx: ExtensionContext): Promise<void> {
     try {
-      await access(candidate);
-      return candidate;
+      const deltas = await this.workspace.checkTouchedHeadDeltas(
+        [],
+        this.workController.signal,
+        this.workController.signal,
+      );
+      if (deltas.length === 0) return;
+
+      const cutoffMs = this.turnStartedAtMs - commitClockToleranceMs;
+      const newCommits: EpisodeCommitInput[] = [];
+      for (const delta of deltas) {
+        for (const commit of delta.commits) {
+          const committerMs = Date.parse(commit.committerDate);
+          const authorMs = Date.parse(commit.authorDate);
+          const recentCommit =
+            (Number.isFinite(committerMs) && committerMs >= cutoffMs) ||
+            (Number.isFinite(authorMs) && authorMs >= cutoffMs);
+          if (recentCommit) {
+            newCommits.push({
+              repository_root: delta.info.worktreeRoot,
+              sha: commit.sha,
+            });
+          }
+        }
+      }
+
+      const leafID = ctx.sessionManager.getLeafId();
+      const slice = extractBranchSlice(ctx.sessionManager.getEntries(), this.boundaryCursors, leafID);
+      const files = slice && slice.mutatedPaths.length > 0
+        ? await this.resolveMutatedFiles(slice.mutatedPaths, ctx.cwd)
+        : [];
+
+      if (slice && files.length > 0 && newCommits.length > 0) {
+        await this.client.createEpisode(
+          {
+            conversation_key: { harness: "pi", external_id: this.externalID },
+            boundary_cursor: slice.boundaryCursor,
+            started_at: slice.startedAt,
+            ended_at: slice.endedAt,
+            entries: slice.entries,
+            files,
+            commits: newCommits,
+          },
+          this.workController.signal,
+        );
+        this.boundaryCursors.add(slice.boundaryCursor);
+        this.summaryQueue.enqueueDrain(ctx);
+        return;
+      }
+
+      // No new harness edits (e.g., git rebase origin/main, or commit-only turn after compaction).
+      for (const delta of deltas) {
+        await this.client.syncRebases(
+          delta.info.worktreeRoot,
+          this.externalID,
+          this.workController.signal,
+        );
+      }
     } catch {
-      // Try the next filename form accepted by Pi's built-in tools.
+      // Fail open.
     }
   }
-  return resolved;
+
+  private async resolveMutatedFiles(paths: string[], cwd: string): Promise<EpisodeFileInput[]> {
+    const files: EpisodeFileInput[] = [];
+    for (const rawPath of paths) {
+      try {
+        const resolved = await resolvePiToolPath(rawPath, cwd);
+        const worktree = await this.workspace.resolveForPath(
+          resolved,
+          this.workController.signal,
+          this.workController.signal,
+        );
+        if (!worktree) continue;
+        files.push({
+          repository_root: worktree.worktreeRoot,
+          path: resolved,
+          ...(worktree.lastHeadSHA ? { base_sha: worktree.lastHeadSHA } : {}),
+        });
+      } catch {
+        // Ignore unresolvable or non-Git paths.
+      }
+    }
+    return files;
+  }
 }

@@ -18,6 +18,7 @@ export interface FakeAction {
 
 export interface FakeSpec {
   doctor?: FakeAction;
+  status?: FakeAction;
   methods?: Record<string, FakeAction>;
 }
 
@@ -40,7 +41,7 @@ for await (const chunk of process.stdin) input += chunk;
 let request;
 if (input) request = JSON.parse(input);
 await appendFile(${JSON.stringify(requestsPath)}, JSON.stringify({ args, request }) + "\\n");
-const action = args[0] === "doctor" ? spec.doctor : spec.methods?.[args[1]];
+const action = args[0] === "doctor" ? spec.doctor : args[0] === "status" ? spec.status : spec.methods?.[args[1]];
 if (!action) process.exit(2);
 const respond = () => {
   if (action.stderrBytes) process.stderr.write("e".repeat(action.stderrBytes));
@@ -54,8 +55,8 @@ const respond = () => {
       result = [{ path: request?.params?.paths?.[0], episodes: action.contextEpisodes }];
     }
     const envelope = action.error
-      ? { protocol_version: action.protocolVersion ?? 1, ok: false, error: action.error }
-      : { protocol_version: action.protocolVersion ?? 1, ok: true, result };
+      ? { protocol_version: action.protocolVersion ?? 2, ok: false, error: action.error }
+      : { protocol_version: action.protocolVersion ?? 2, ok: true, result };
     process.stdout.write(JSON.stringify(envelope) + "\\n");
   }
   process.exitCode = action.exitCode ?? (action.error ? 1 : 0);
@@ -82,12 +83,12 @@ if (action.delayMs) setTimeout(respond, action.delayMs); else respond();
 export function healthyDoctorResult(): { checks: DoctorCheck[] } {
   return {
     checks: [
-      { name: "binary_version", ok: true, detail: "dev" },
+      { name: "binary_version", ok: true, detail: "0.2.0" },
       { name: "data_directory", ok: true, detail: "accessible" },
       { name: "application", ok: true, detail: "initialized" },
-      { name: "schema_version", ok: true, detail: "version 3" },
+      { name: "schema_version", ok: true, detail: "version 1" },
       { name: "git_executable", ok: true, detail: "git version" },
-      { name: "repository", ok: true, detail: "resolved" },
+      { name: "repository", ok: true, detail: "workspace mode (not a Git repository)" },
     ],
   };
 }

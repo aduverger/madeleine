@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { registerMadeleine } from "../../harnesses/pi/index.ts";
-import { RPCClient, type Capture, type EpisodeDetail } from "../../harnesses/pi/rpc.ts";
+import type { MadeleineLifecycle } from "../../harnesses/pi/lifecycle.ts";
+import { RPCClient } from "../../harnesses/pi/rpc.ts";
 
 const execFileAsync = promisify(execFile);
 const workspaceRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -39,19 +40,20 @@ type Tool = {
 
 class DeterministicModels {
   readonly model = {
-    id: "madeleine-e2e-model",
-    name: "Madeleine E2E",
-    provider: "test",
+    id: "claude-sonnet-4",
+    name: "Claude Sonnet 4",
+    provider: "anthropic",
     contextWindow: 128_000,
     maxTokens: 8_192,
   };
   readonly prompts: string[] = [];
-  activeCalls = 0;
-  maximumActiveCalls = 0;
-  malformedResponses = 0;
   private blockNextCall = false;
   private blockedResolve: (() => void) | undefined;
   private releaseResolve: (() => void) | undefined;
+
+  getAvailable() {
+    return [this.model];
+  }
 
   hasConfiguredAuth(): boolean {
     return true;
@@ -73,40 +75,37 @@ class DeterministicModels {
     this.releaseResolve = undefined;
   }
 
-  async complete(_model: unknown, request: any): Promise<any> {
+  async complete(_model: unknown, request: any, options?: { signal?: AbortSignal }): Promise<any> {
     const prompt = request.messages[0].content[0].text as string;
     this.prompts.push(prompt);
-    this.activeCalls++;
-    this.maximumActiveCalls = Math.max(this.maximumActiveCalls, this.activeCalls);
-    try {
-      if (this.blockNextCall) {
-        this.blockNextCall = false;
-        await new Promise<void>((resolvePromise) => {
-          this.releaseResolve = resolvePromise;
-          this.blockedResolve?.();
-          this.blockedResolve = undefined;
-        });
-      }
-      let text: string;
-      if (this.malformedResponses > 0) {
-        this.malformedResponses--;
-        text = "not JSON";
-      } else {
-        text = JSON.stringify({
-          l1: "Madeleine recorded the completed file changes and their intent.",
-          l2: "The agent intentionally changed the recorded paths. The persisted bounded evidence contains the conversation and structured mutation outcomes used for this summary.",
-        });
-      }
-      return {
-        role: "assistant",
-        content: [{ type: "text", text }],
-        stopReason: "stop",
-        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 },
-        timestamp: Date.now(),
-      };
-    } finally {
-      this.activeCalls--;
+    if (this.blockNextCall) {
+      this.blockNextCall = false;
+      await new Promise<void>((resolvePromise, rejectPromise) => {
+        const onAbort = () => rejectPromise(new Error("aborted"));
+        if (options?.signal?.aborted) {
+          onAbort();
+          return;
+        }
+        options?.signal?.addEventListener("abort", onAbort, { once: true });
+        this.releaseResolve = () => {
+          options?.signal?.removeEventListener("abort", onAbort);
+          resolvePromise();
+        };
+        this.blockedResolve?.();
+        this.blockedResolve = undefined;
+      });
     }
+    const text = JSON.stringify({
+      l1: "Added deterministic backoff guard to survive upstream bursts.",
+      l2: "Goal: prevent cascading retries. Rationale: token bucket with jitter keeps latency predictable.",
+    });
+    return {
+      role: "assistant",
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+      usage: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 30 },
+      timestamp: Date.now(),
+    };
   }
 }
 
@@ -115,31 +114,24 @@ class FakePiRuntime {
   readonly commands = new Map<string, CommandHandler>();
   readonly tools = new Map<string, Tool>();
   readonly notifications: Array<{ message: string; level: string }> = [];
-  readonly entries: any[];
+  readonly entries: any[] = [];
   readonly ctx: any;
-  readonly api: any;
-  leaf: string | null;
+  readonly lifecycle: MadeleineLifecycle;
+  leaf: string | null = null;
   private nextEntry = 1;
 
   constructor(
-    readonly repository: string,
+    readonly cwd: string,
     readonly sessionID: string,
     readonly sessionFile: string,
     client: RPCClient,
     readonly models: DeterministicModels,
-    restoredEntries: any[] = [],
   ) {
-    this.entries = restoredEntries.map((entry) => structuredClone(entry));
-    this.leaf = this.entries.at(-1)?.id ?? null;
-    this.nextEntry = this.entries.length + 1;
-    this.api = {
+    const api = {
       on: (event: string, handler: EventHandler) => {
-        const handlers = this.handlers.get(event) ?? [];
-        handlers.push(handler);
-        this.handlers.set(event, handlers);
-      },
-      appendEntry: (customType: string, data: unknown) => {
-        this.append({ type: "custom", customType, data });
+        const list = this.handlers.get(event) ?? [];
+        list.push(handler);
+        this.handlers.set(event, list);
       },
       registerCommand: (name: string, command: { handler: CommandHandler }) => {
         this.commands.set(name, command.handler);
@@ -147,9 +139,10 @@ class FakePiRuntime {
       registerTool: (tool: Tool & { name: string }) => {
         this.tools.set(tool.name, tool);
       },
-    };
+    } as any;
+
     this.ctx = {
-      cwd: repository,
+      cwd,
       hasUI: true,
       signal: undefined,
       model: models.model,
@@ -165,38 +158,53 @@ class FakePiRuntime {
         notify: (message: string, level: string) => {
           this.notifications.push({ message, level });
         },
-        confirm: async () => true,
       },
       waitForIdle: async () => undefined,
     };
-    registerMadeleine(this.api, client);
+    this.lifecycle = registerMadeleine(api, client);
   }
 
-  async start(reason: "startup" | "reload" | "new" | "resume" | "fork" = "startup"): Promise<void> {
+  async start(reason: "startup" | "new" | "resume" = "startup"): Promise<void> {
     await this.emit("session_start", { type: "session_start", reason });
   }
 
-  async shutdown(reason: "quit" | "reload" | "new" | "resume" | "fork" = "quit"): Promise<void> {
-    await this.emit("session_shutdown", { type: "session_shutdown", reason });
+  async beforeTurn(): Promise<void> {
+    await this.emit("before_agent_start", {
+      type: "before_agent_start",
+      prompt: "turn",
+      systemPrompt: "",
+      systemPromptOptions: {},
+    });
   }
 
-  async write(path: string, label = path): Promise<void> {
-    const absolutePath = resolve(this.repository, path);
+  async settle(): Promise<void> {
+    await this.emit("agent_settled", { type: "agent_settled" });
+  }
+
+  async shutdown(): Promise<void> {
+    await this.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
+  }
+
+  async write(path: string, content = "updated\n", assistantNote = "Implemented deterministic backoff guard"): Promise<string> {
+    const absolutePath = resolve(this.cwd, path);
     await mkdir(dirname(absolutePath), { recursive: true });
-    await writeFile(absolutePath, `${label}\n`, "utf8");
+    await writeFile(absolutePath, content, "utf8");
     const toolCallID = `write-${this.nextEntry}`;
     this.append({
       type: "message",
-      message: { role: "user", content: `Change ${label}`, timestamp: Date.now() },
+      message: { role: "user", content: `Please update ${path}`, timestamp: Date.now() },
     });
     this.append({
       type: "message",
       message: {
         role: "assistant",
-        content: [{ type: "toolCall", id: toolCallID, name: "write", arguments: { path, content: label } }],
+        content: [
+          { type: "text", text: assistantNote },
+          { type: "toolCall", id: toolCallID, name: "write", arguments: { path, content } },
+        ],
       },
     });
-    this.append({
+    const resultEntryID = this.append({
       type: "message",
       message: {
         role: "toolResult",
@@ -210,42 +218,61 @@ class FakePiRuntime {
       type: "tool_result",
       toolCallId: toolCallID,
       toolName: "write",
-      input: { path, content: label },
+      input: { path, content },
       content: [{ type: "text", text: "written" }],
-      details: undefined,
       isError: false,
     });
+    return resultEntryID;
   }
 
-  addConversationMessages(count: number): void {
-    for (let index = 0; index < count; index++) {
-      this.append({
-        type: "message",
-        message: { role: "user", content: `Follow-up ${index}`, timestamp: Date.now() },
-      });
-    }
+  async bash(command: string): Promise<void> {
+    await this.emit("tool_result", {
+      type: "tool_result",
+      toolCallId: `bash-${this.nextEntry++}`,
+      toolName: "bash",
+      input: { command },
+      content: [{ type: "text", text: "ok" }],
+      isError: false,
+    });
   }
 
   async read(path: string): Promise<any> {
     const results = await this.emit("tool_result", {
       type: "tool_result",
-      toolCallId: `read-${this.nextEntry}`,
+      toolCallId: `read-${this.nextEntry++}`,
       toolName: "read",
       input: { path },
       content: [{ type: "text", text: "current file" }],
-      details: undefined,
       isError: false,
     });
     return results.find((result) => result !== undefined);
   }
 
-  async command(argumentsText: string): Promise<void> {
-    await this.commands.get("madeleine")!(argumentsText, this.ctx);
+  async compact(): Promise<void> {
+    // Append a kept marker message after the evicted leaf, then emit session_compact.
+    const firstKeptID = this.append({
+      type: "message",
+      message: { role: "user", content: "Post-compaction continuation", timestamp: Date.now() },
+    });
+    const compactionID = this.append({
+      type: "compaction",
+      summary: "Compaction summary",
+      firstKeptEntryId: firstKeptID,
+      tokensBefore: 1000,
+    });
+    const compactionEntry = this.entries.find((e) => e.id === compactionID);
+    await this.emit("session_compact", {
+      type: "session_compact",
+      compactionEntry,
+      fromExtension: false,
+      reason: "manual",
+      willRetry: false,
+    });
   }
 
   async tool(name: string, params: unknown): Promise<any> {
     return this.tools.get(name)!.execute(
-      `tool-${this.nextEntry}`,
+      `tool-${this.nextEntry++}`,
       params,
       new AbortController().signal,
       () => undefined,
@@ -253,7 +280,11 @@ class FakePiRuntime {
     );
   }
 
-  private append(entry: Record<string, unknown>): void {
+  switchLeaf(entryID: string): void {
+    this.leaf = entryID;
+  }
+
+  private append(entry: Record<string, unknown>): string {
     const id = `entry-${this.nextEntry++}`;
     this.entries.push({
       id,
@@ -262,15 +293,14 @@ class FakePiRuntime {
       ...entry,
     });
     this.leaf = id;
+    return id;
   }
 
   private branch(): any[] {
     const byID = new Map(this.entries.map((entry) => [entry.id, entry]));
     const branch: any[] = [];
-    const visited = new Set<string>();
     let cursor = this.leaf;
-    while (cursor && !visited.has(cursor)) {
-      visited.add(cursor);
+    while (cursor) {
       const entry = byID.get(cursor);
       if (!entry) break;
       branch.push(entry);
@@ -279,7 +309,7 @@ class FakePiRuntime {
     return branch.reverse();
   }
 
-  async emit(event: string, payload: unknown): Promise<unknown[]> {
+  private async emit(event: string, payload: unknown): Promise<unknown[]> {
     const results: unknown[] = [];
     for (const handler of this.handlers.get(event) ?? []) {
       results.push(await handler(payload, this.ctx));
@@ -288,371 +318,246 @@ class FakePiRuntime {
   }
 }
 
-interface Fixture {
-  root: string;
-  repository: string;
-  home: string;
-  sessionFile: string;
-  client: RPCClient;
-  cleanup(): Promise<void>;
+async function initGitRepo(dir: string, origin?: string): Promise<string> {
+  await mkdir(dir, { recursive: true });
+  await runGit(dir, "init", "-b", "main");
+  await runGit(dir, "config", "user.email", "dev@example.com");
+  await runGit(dir, "config", "user.name", "Dev User");
+  if (origin) await runGit(dir, "remote", "add", "origin", origin);
+  await writeFile(join(dir, "README.md"), "base\n");
+  await runGit(dir, "add", "README.md");
+  await runGit(dir, "commit", "-m", "base");
+  const baseSHA = (await runGit(dir, "rev-parse", "HEAD")).trim();
+  await runGit(dir, "update-ref", "refs/remotes/origin/main", baseSHA);
+  await runGit(dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  return realpath(dir);
 }
 
-async function fixture(): Promise<Fixture> {
-  const root = await mkdtemp(join(tmpdir(), "madeleine-e2e-"));
-  const repositoryDirectory = join(root, "repository");
-  const home = join(root, "home");
-  const sessionFile = join(root, "pi-session.jsonl");
-  await mkdir(repositoryDirectory, { recursive: true });
-  await execFileAsync("git", ["init"], { cwd: repositoryDirectory });
-  const repository = (await execFileAsync("git", ["rev-parse", "--show-toplevel"], {
-    cwd: repositoryDirectory,
-  })).stdout.trim();
-  await writeFile(sessionFile, "test session\n", "utf8");
-  const client = new RPCClient({
-    env: {
-      MADELEINE_BIN: compiledBinary,
-      MADELEINE_HOME: home,
-    },
-  });
-  return {
-    root,
-    repository,
-    home,
-    sessionFile,
-    client,
-    cleanup: () => rm(root, { recursive: true, force: true }),
-  };
+async function runGit(cwd: string, ...args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync("git", args, { cwd });
+  return stdout;
 }
 
-async function openCaptures(test: Fixture, externalID: string): Promise<Capture[]> {
-  return (await test.client.listPendingCaptures(test.repository, externalID))
-    .filter((capture) => capture.status === "open");
-}
-
-async function waitForNoPending(test: Fixture, externalID: string): Promise<void> {
-  await vi.waitFor(async () => {
-    const captures = await test.client.listPendingCaptures(test.repository, externalID);
-    expect(captures.filter((capture) => capture.status === "pending_summary")).toHaveLength(0);
-  }, { timeout: 5_000, interval: 25 });
-}
-
-async function episodeForPath(test: Fixture, path: string): Promise<EpisodeDetail | undefined> {
-  const contexts = await test.client.contextForPath(test.repository, path);
-  const episodeID = contexts[0]?.episodes[0]?.episode_id;
-  if (!episodeID) return undefined;
-  return test.client.getEpisode(test.repository, episodeID);
-}
-
-describe("Pi MVP with the real Madeleine binary", () => {
-  it("publishes a clean interval and retrieves L1, L2, compact, and paged raw evidence after reload", async () => {
-    const test = await fixture();
+describe("Pi adapter v0.2 with real Madeleine Go binary", () => {
+  it("supports non-Git multi-repo workspaces, commit-before-compact recall, FTS5 search, and dedup reset", async () => {
+    const root = await mkdtemp(join(tmpdir(), "madeleine-e2e-multi-"));
     try {
+      const home = join(root, "home");
+      const repoA = await initGitRepo(join(root, "repo-a"), "https://github.com/acme/repo-a.git");
+      const repoB = await initGitRepo(join(root, "repo-b"), "https://github.com/acme/repo-b.git");
+      const client = new RPCClient({ env: { MADELEINE_BIN: compiledBinary, MADELEINE_HOME: home } });
+
       const models = new DeterministicModels();
-      const sessionA = "018f0000-0000-7000-8000-0000000000a1";
-      const intervalA = new FakePiRuntime(
-        test.repository,
-        sessionA,
-        test.sessionFile,
-        test.client,
-        models,
-      );
-      await intervalA.start();
-      await intervalA.write("src/a.ts", "first file");
-      await intervalA.write("src/b.ts", "second file");
-      intervalA.addConversationMessages(55);
-
-      expect(intervalA.notifications).toEqual([]);
-      const capturesBeforeReload = await openCaptures(test, sessionA);
-      expect(capturesBeforeReload).toHaveLength(1);
-      const captureBeforeReload = capturesBeforeReload[0]!;
-      await intervalA.shutdown("reload");
-      await intervalA.start("reload");
-      const capturesAfterReload = await openCaptures(test, sessionA);
-      expect(capturesAfterReload, JSON.stringify(intervalA.notifications)).toHaveLength(1);
-      const captureAfterReload = capturesAfterReload[0]!;
-      expect(captureAfterReload.id).toBe(captureBeforeReload.id);
-      expect(captureAfterReload.start_cursor).toBe(captureBeforeReload.start_cursor);
-
-      await intervalA.shutdown();
-      await unlink(test.sessionFile);
-
-      const contextA = await test.client.contextForPath(test.repository, "src/a.ts");
-      expect(contextA[0]?.episodes).toHaveLength(1);
-      expect(contextA[0]?.episodes[0]?.l1).toContain("recorded the completed file changes");
-      const episodeID = contextA[0]!.episodes[0]!.episode_id;
-
-      const sessionB = "018f0000-0000-7000-8000-0000000000b1";
-      const intervalB = new FakePiRuntime(
-        test.repository,
-        sessionB,
-        test.sessionFile,
-        test.client,
-        new DeterministicModels(),
-      );
-      await intervalB.start("new");
-      const readPatch = await intervalB.read("src/a.ts");
-      const secondPathPatch = await intervalB.read("src/b.ts");
-      expect(readPatch.content[1].text).toContain(episodeID);
-      expect(readPatch.content[1].text).toContain("recorded the completed file changes");
-      expect(secondPathPatch.content[1].text).toContain(episodeID);
-
-      const episodeResult = await intervalB.tool("madeleine_episode", { episode_id: episodeID });
-      expect(episodeResult.content[0].text).toContain("persisted bounded evidence");
-      const episodeDetail = await test.client.getEpisode(test.repository, episodeID);
-      expect(episodeResult.content[0].text).toContain(episodeDetail.transcript_id);
-      const transcriptID = episodeDetail.transcript_id;
-
-      const compact = await intervalB.tool("madeleine_transcript", {
-        transcript_id: transcriptID,
-        view: "compact",
-      });
-      expect(compact.content[0].text).toContain("src/a.ts");
-      const firstRaw = await intervalB.tool("madeleine_transcript", {
-        transcript_id: transcriptID,
-        view: "raw",
-        offset: 0,
-      });
-      expect(firstRaw.details.next_offset).toBe(50);
-      const secondRaw = await intervalB.tool("madeleine_transcript", {
-        transcript_id: transcriptID,
-        view: "raw",
-        offset: firstRaw.details.next_offset,
-      });
-      expect(secondRaw.content[0].text).toContain("Follow-up 54");
-
-      const captureB = (await openCaptures(test, sessionB))[0]!;
-      await intervalB.shutdown("reload");
-      await intervalB.start("reload");
-      expect((await openCaptures(test, sessionB))[0]?.id).toBe(captureB.id);
-      expect(await intervalB.read("src/a.ts")).toBeUndefined();
-      expect(await intervalB.read("src/b.ts")).toBeUndefined();
-      await intervalB.shutdown();
-    } finally {
-      await test.cleanup();
-    }
-  }, 20_000);
-
-  it("reattaches one open Capture after repeated process crashes without inferring downtime files", async () => {
-    const test = await fixture();
-    try {
-      const sessionID = "018f0000-0000-7000-8000-0000000000c1";
-      const first = new FakePiRuntime(
-        test.repository,
-        sessionID,
-        test.sessionFile,
-        test.client,
-        new DeterministicModels(),
-      );
-      await first.start();
-      await first.write("src/crash.ts", "before crash");
-      const original = (await openCaptures(test, sessionID))[0]!;
-      const forkSessionID = "018f0000-0000-7000-8000-0000000000c2";
-      const forked = new FakePiRuntime(
-        test.repository,
-        forkSessionID,
-        test.sessionFile,
-        test.client,
-        new DeterministicModels(),
-        first.entries,
-      );
-      await forked.start("fork");
-      expect((await openCaptures(test, forkSessionID))[0]?.id).not.toBe(original.id);
-      await forked.shutdown();
-
-      await writeFile(join(test.repository, "src", "downtime.ts"), "human change\n", "utf8");
-      const second = new FakePiRuntime(
-        test.repository,
-        sessionID,
-        test.sessionFile,
-        test.client,
-        new DeterministicModels(),
-        first.entries,
-      );
-      await second.start();
-      const afterFirstCrash = await openCaptures(test, sessionID);
-      expect(afterFirstCrash).toHaveLength(1);
-      expect(afterFirstCrash[0]?.id).toBe(original.id);
-      expect(afterFirstCrash[0]?.start_cursor).toBe(original.start_cursor);
-
-      const third = new FakePiRuntime(
-        test.repository,
-        sessionID,
-        test.sessionFile,
-        test.client,
-        new DeterministicModels(),
-        second.entries,
-      );
-      await third.start();
-      expect((await openCaptures(test, sessionID)).map((capture) => capture.id)).toEqual([
-        original.id,
-      ]);
-
-      await third.shutdown();
-      expect(await episodeForPath(test, "src/crash.ts")).toBeDefined();
-      expect(await episodeForPath(test, "src/downtime.ts")).toBeUndefined();
-    } finally {
-      await test.cleanup();
-    }
-  }, 20_000);
-
-  it("recovers multiple capture failures oldest-first while the current Capture records independently", async () => {
-    const test = await fixture();
-    try {
-      const sessionID = "018f0000-0000-7000-8000-0000000000d1";
-      const failingModels = new DeterministicModels();
-      failingModels.malformedResponses = 2;
-      const first = new FakePiRuntime(
-        test.repository,
-        sessionID,
-        test.sessionFile,
-        test.client,
-        failingModels,
-      );
-      await first.start();
-      await first.write("src/old.ts", "oldest interval");
-      await first.command("capture");
-      await first.write("src/middle.ts", "middle interval");
-      await first.command("capture");
-      await first.shutdown();
-      expect((await test.client.listPendingCaptures(test.repository, sessionID))
-        .filter((capture) => capture.status === "pending_summary")).toHaveLength(2);
-
-      const recoveryModels = new DeterministicModels();
-      recoveryModels.blockNext();
-      const resumed = new FakePiRuntime(
-        test.repository,
-        sessionID,
-        test.sessionFile,
-        test.client,
-        recoveryModels,
-        first.entries,
-      );
-      await resumed.start();
-      await recoveryModels.waitUntilBlocked();
-      await resumed.write("src/current.ts", "current interval");
-      const entriesAfterCurrentWrite = resumed.entries.length;
-      expect((await openCaptures(test, sessionID))).toHaveLength(1);
-      recoveryModels.release();
-      await waitForNoPending(test, sessionID);
-
-      expect(resumed.entries).toHaveLength(entriesAfterCurrentWrite);
-      expect(recoveryModels.maximumActiveCalls).toBe(1);
-      expect(recoveryModels.prompts).toHaveLength(2);
-      expect(recoveryModels.prompts[0]).toContain("src/old.ts");
-      expect(recoveryModels.prompts[1]).toContain("src/middle.ts");
-
-      await resumed.shutdown();
-      const oldEpisode = await episodeForPath(test, "src/old.ts");
-      const middleEpisode = await episodeForPath(test, "src/middle.ts");
-      const currentEpisode = await episodeForPath(test, "src/current.ts");
-      expect(oldEpisode?.paths).toEqual(["src/old.ts"]);
-      expect(middleEpisode?.paths).toEqual(["src/middle.ts"]);
-      expect(currentEpisode?.paths).toEqual(["src/current.ts"]);
-    } finally {
-      await test.cleanup();
-    }
-  }, 20_000);
-
-  it("fails open on a missing summary model and recovers after restart", async () => {
-    const test = await fixture();
-    try {
-      const sessionID = "018f0000-0000-7000-8000-0000000000f1";
-      const withoutModel = new FakePiRuntime(
-        test.repository,
-        sessionID,
-        test.sessionFile,
-        test.client,
-        new DeterministicModels(),
-      );
-      withoutModel.ctx.model = undefined;
-      await withoutModel.start();
-      await withoutModel.write("src/model-recovery.ts", "survives missing model");
-      await withoutModel.shutdown();
-
-      const pending = (await test.client.listPendingCaptures(test.repository, sessionID))
-        .filter((capture) => capture.status === "pending_summary");
-      expect(pending).toHaveLength(1);
-      expect(withoutModel.notifications.some(({ message }) => message.includes("remains pending")))
-        .toBe(true);
-
-      const recovered = new FakePiRuntime(
-        test.repository,
-        sessionID,
-        test.sessionFile,
-        test.client,
-        new DeterministicModels(),
-        withoutModel.entries,
-      );
-      await recovered.start();
-      await waitForNoPending(test, sessionID);
-      expect(await episodeForPath(test, "src/model-recovery.ts")).toBeDefined();
-      await recovered.shutdown();
-    } finally {
-      await test.cleanup();
-    }
-  }, 20_000);
-
-  it("abandons empty work and ignores unstructured or failed mutation attribution", async () => {
-    const test = await fixture();
-    try {
-      const sessionID = "018f0000-0000-7000-8000-0000000000e1";
-      const first = new FakePiRuntime(
-        test.repository,
-        sessionID,
-        test.sessionFile,
-        test.client,
-        new DeterministicModels(),
-      );
-      await first.start();
-      const emptyCapture = (await openCaptures(test, sessionID))[0]!;
-      const runtime = new FakePiRuntime(
-        test.repository,
-        sessionID,
-        test.sessionFile,
-        test.client,
-        new DeterministicModels(),
-        first.entries,
-      );
+      const runtime = new FakePiRuntime(root, "session-multi", join(root, "s.jsonl"), client, models);
       await runtime.start();
-      expect((await openCaptures(test, sessionID))[0]?.id).toBe(emptyCapture.id);
-      await writeFile(join(test.repository, "human.ts"), "human\n", "utf8");
-      await writeFile(join(test.repository, "shell.ts"), "shell\n", "utf8");
-      await writeFile(join(test.repository, "generated.ts"), "generated\n", "utf8");
-      await writeFile(join(test.repository, "formatted.ts"), "formatted\n", "utf8");
-      await writeFile(join(test.repository, "other-session.ts"), "other session\n", "utf8");
-      await runtime.emit("tool_result", {
-        type: "tool_result",
-        toolCallId: "failed-write",
-        toolName: "write",
-        input: { path: "failed.ts" },
-        content: [{ type: "text", text: "failed" }],
-        details: undefined,
-        isError: true,
-      });
-      await runtime.emit("tool_result", {
-        type: "tool_result",
-        toolCallId: "shell-change",
-        toolName: "bash",
-        input: { command: "generate files" },
-        content: [{ type: "text", text: "done" }],
-        details: undefined,
-        isError: false,
-      });
-      await runtime.shutdown();
+      expect(runtime.notifications).toEqual([]);
 
-      expect(await test.client.listPendingCaptures(test.repository, sessionID)).toEqual([]);
-      for (const path of [
-        "human.ts",
-        "shell.ts",
-        "generated.ts",
-        "formatted.ts",
-        "other-session.ts",
-        "failed.ts",
-      ]) {
-        expect(await episodeForPath(test, path)).toBeUndefined();
-      }
+      await runtime.beforeTurn();
+      await runtime.write("repo-a/a.ts", "export const a = 1;\n", "Chose jittered backoff in repo-a.");
+      await runtime.write("repo-b/b.ts", "export const b = 2;\n", "Synced client contract in repo-b.");
+      await runGit(repoA, "add", "a.ts");
+      await runGit(repoA, "commit", "-m", "feat: backoff in repo-a");
+      await runGit(repoB, "add", "b.ts");
+      await runGit(repoB, "commit", "-m", "feat: sync contract in repo-b");
+      await runtime.bash("git commit in repo-a and repo-b");
+      await runtime.settle();
+      await runtime.lifecycle.waitForSummaryIdle();
+
+      // Before compaction: reading repo-a/a.ts must NOT echo the current epoch's Episode!
+      expect(await runtime.read("repo-a/a.ts")).toBeUndefined();
+
+      // Compact: bumps compaction_epoch and resets dedup!
+      await runtime.compact();
+
+      // Immediately after compaction: reading repo-a/a.ts retrieves the Episode L1 with [branch] scope!
+      const readA = await runtime.read("repo-a/a.ts");
+      expect(readA?.content[1]?.text).toContain("[branch]");
+      expect(readA?.content[1]?.text).toContain("Added deterministic backoff guard");
+
+      // Reading repo-b/b.ts in the SAME compaction epoch deduplicates the shared Episode ID!
+      expect(await runtime.read("repo-b/b.ts")).toBeUndefined();
+
+      // Extract episode_id and verify madeleine_episode works from non-Git workspace root with repo labels!
+      const match = readA.content[1].text.match(/- ([0-9a-f-]+) \|/);
+      const episodeID = match[1];
+      const epTool = await runtime.tool("madeleine_episode", { episode_id: episodeID });
+      expect(epTool.content[0].text).toContain("[github.com/acme/repo-a] a.ts");
+      expect(epTool.content[0].text).toContain("[github.com/acme/repo-b] b.ts");
+
+      // FTS5 transcript search retrieves pre-compaction turns!
+      const trTool = await runtime.tool("madeleine_transcript", {
+        episode_id: episodeID,
+        query: "jittered backoff",
+      });
+      expect(trTool.content[0].text).toContain("Chose jittered backoff in repo-a.");
+
+      // madeleine_search routes by file path from non-Git cwd!
+      const searchTool = await runtime.tool("madeleine_search", {
+        path: "repo-a/a.ts",
+        query: "jittered",
+      });
+      expect(searchTool.content[0].text).toContain(episodeID);
+
+      await runtime.shutdown();
     } finally {
-      await test.cleanup();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("graduates Tier 1 compaction Episode -> Tier 2 commit -> Tier 3 landed and survives git rebase origin/main", async () => {
+    const root = await mkdtemp(join(tmpdir(), "madeleine-e2e-tiers-"));
+    try {
+      const home = join(root, "home");
+      const repo = await initGitRepo(join(root, "repo"));
+      const client = new RPCClient({ env: { MADELEINE_BIN: compiledBinary, MADELEINE_HOME: home } });
+
+      await runGit(repo, "checkout", "-b", "feat/tier-flow");
+      const runtimeA = new FakePiRuntime(repo, "session-A", join(root, "a.jsonl"), client, new DeterministicModels());
+      await runtimeA.start();
+
+      // Edit without committing, then compact -> Tier 1 uncommitted Episode!
+      await runtimeA.beforeTurn();
+      await runtimeA.write("src/tier.ts", "export const v = 1;\n", "Drafted Tier 1 change.");
+      await runtimeA.settle();
+      await runtimeA.compact();
+      await runtimeA.lifecycle.waitForSummaryIdle();
+
+      // Visible to session-A with [session] badge.
+      const readTier1 = await runtimeA.read("src/tier.ts");
+      expect(readTier1?.content[1]?.text).toContain("[session]");
+
+      // Hidden from a different session-B on the same branch because it's uncommitted Tier 1.
+      const runtimeB = new FakePiRuntime(repo, "session-B", join(root, "b.jsonl"), client, new DeterministicModels());
+      await runtimeB.start();
+      expect(await runtimeB.read("src/tier.ts")).toBeUndefined();
+
+      // Now session-A commits src/tier.ts in a commit-only turn -> retroactively links Tier 1 to Tier 2!
+      await runtimeA.beforeTurn();
+      await runGit(repo, "add", "src/tier.ts");
+      await runGit(repo, "commit", "-m", "feat: commit tier file");
+      await runtimeA.bash("git commit -m 'feat: commit tier file'");
+      await runtimeA.settle();
+
+      // Session-B now sees it on the branch as [branch]!
+      const readTier2ByB = await runtimeB.read("src/tier.ts");
+      expect(readTier2ByB?.content[1]?.text).toContain("[branch]");
+
+      // Advance origin/main and run git rebase origin/main in Pi -> updates current_sha with zero duplicate Episodes!
+      await runGit(repo, "checkout", "main");
+      await writeFile(join(repo, "main-only.txt"), "main advance\n");
+      await runGit(repo, "add", "main-only.txt");
+      await runGit(repo, "commit", "-m", "chore: advance main");
+      const newMain = (await runGit(repo, "rev-parse", "HEAD")).trim();
+      await runGit(repo, "update-ref", "refs/remotes/origin/main", newMain);
+
+      await runGit(repo, "checkout", "feat/tier-flow");
+      await runtimeA.beforeTurn();
+      await runGit(repo, "rebase", "origin/main");
+      await runtimeA.bash("git rebase origin/main");
+      await runtimeA.settle();
+
+      const statusAfterRebase = await client.status();
+      expect(statusAfterRebase.published_episodes + statusAfterRebase.pending_episodes).toBe(1);
+
+      // Fast-forward origin/main to rebased HEAD and reconcile -> Tier 3 landed!
+      const rebasedHead = (await runGit(repo, "rev-parse", "HEAD")).trim();
+      await runGit(repo, "update-ref", "refs/remotes/origin/main", rebasedHead);
+      const rec = await client.reconcileRepository(repo);
+      expect(rec.landed).toBe(1);
+
+      const runtimeC = new FakePiRuntime(repo, "session-C", join(root, "c.jsonl"), client, new DeterministicModels());
+      await runtimeC.start();
+      const readTier3 = await runtimeC.read("src/tier.ts");
+      expect(readTier3?.content[1]?.text).toContain("Added deterministic backoff guard");
+      expect(readTier3?.content[1]?.text).not.toContain("[branch]");
+      expect(readTier3?.content[1]?.text).not.toContain("[session]");
+
+      await runtimeA.shutdown();
+      await runtimeB.shutdown();
+      await runtimeC.shutdown();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("exits immediately on shutdown with in-flight summary and drains globally from a different cwd", async () => {
+    const root = await mkdtemp(join(tmpdir(), "madeleine-e2e-drain-"));
+    try {
+      const home = join(root, "home");
+      const repo = await initGitRepo(join(root, "repo"));
+      const otherDir = join(root, "unrelated-workspace");
+      await mkdir(otherDir, { recursive: true });
+      const client = new RPCClient({ env: { MADELEINE_BIN: compiledBinary, MADELEINE_HOME: home } });
+
+      const blockedModels = new DeterministicModels();
+      blockedModels.blockNext();
+      const first = new FakePiRuntime(repo, "session-exit", join(root, "exit.jsonl"), client, blockedModels);
+      await first.start();
+      await first.beforeTurn();
+      await first.write("src/fast.ts", "export const fast = true;\n");
+      await runGit(repo, "add", "src/fast.ts");
+      await runGit(repo, "commit", "-m", "feat: fast exit");
+      await first.bash("git commit");
+      await first.settle();
+
+      await blockedModels.waitUntilBlocked();
+      const startedShutdown = Date.now();
+      await first.shutdown();
+      expect(Date.now() - startedShutdown).toBeLessThan(500);
+
+      expect((await client.status()).pending_episodes).toBe(1);
+
+      // Start a brand-new Pi session in a DIFFERENT non-Git cwd -> drains pending Episode globally!
+      const drainModels = new DeterministicModels();
+      const second = new FakePiRuntime(otherDir, "session-other", join(root, "other.jsonl"), client, drainModels);
+      await second.start();
+      await second.lifecycle.waitForSummaryIdle();
+
+      const status = await client.status();
+      expect(status.pending_episodes).toBe(0);
+      expect(status.published_episodes).toBe(1);
+      await second.shutdown();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("isolates /tree sibling branches without needing any /tree hooks", async () => {
+    const root = await mkdtemp(join(tmpdir(), "madeleine-e2e-tree-"));
+    try {
+      const home = join(root, "home");
+      const repo = await initGitRepo(join(root, "repo"));
+      const client = new RPCClient({ env: { MADELEINE_BIN: compiledBinary, MADELEINE_HOME: home } });
+
+      const runtime = new FakePiRuntime(repo, "session-tree", join(root, "tree.jsonl"), client, new DeterministicModels());
+      await runtime.start();
+      await runtime.beforeTurn();
+      const branchPoint = await runtime.write("src/common.ts", "common\n", "Common setup");
+
+      // Branch A edit (uncommitted)
+      await runtime.write("src/abandoned.ts", "abandoned\n", "Abandoned branch A reasoning");
+
+      // User runs /tree back to branchPoint and takes branch B, then commits!
+      runtime.switchLeaf(branchPoint);
+      await runtime.write("src/chosen.ts", "chosen\n", "Chosen branch B reasoning");
+      await runGit(repo, "add", "src/common.ts", "src/chosen.ts");
+      await runGit(repo, "commit", "-m", "feat: chosen branch");
+      await runtime.bash("git commit");
+      await runtime.settle();
+      await runtime.lifecycle.waitForSummaryIdle();
+
+      const pendingOrCtx = await client.contextForPaths({
+        repository_root: repo,
+        paths: ["src/chosen.ts", "src/abandoned.ts"],
+      });
+      expect(pendingOrCtx[0]?.episodes).toHaveLength(1);
+      expect(pendingOrCtx[1]?.episodes).toHaveLength(0);
+
+      const tr = await client.getTranscript(pendingOrCtx[0]!.episodes[0]!.episode_id, { query: "Abandoned" });
+      expect(tr.entries).toHaveLength(0);
+      await runtime.shutdown();
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   }, 20_000);
 });

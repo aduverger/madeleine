@@ -1,36 +1,33 @@
-import {
-  isReadToolResult,
-  type ExtensionAPI,
-  type ExtensionContext,
-  type ToolResultEvent,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
 import { registerCommands } from "./commands.ts";
 import { registerEpisodeTool } from "./episode-tool.ts";
-import { CaptureLifecycle, type CaptureClient, resolvePiToolPath } from "./lifecycle.ts";
+import { MadeleineLifecycle, type LifecycleClient } from "./lifecycle.ts";
 import {
   AdapterError,
   binaryInstallMessage,
   type DoctorCheck,
   type EpisodeDetail,
-  type FileContext,
   RPCClient,
+  type SearchPathRequest,
+  type SearchPathResult,
+  type StatusSummary,
   type TranscriptView,
 } from "./rpc.ts";
-import { renderFileContext } from "./render.ts";
-import { PiState } from "./state.ts";
+import { registerSearchTool } from "./search-tool.ts";
 import { registerTranscriptTool } from "./transcript-tool.ts";
+import { WorkspaceTracker, type GitRunner } from "./workspace.ts";
 
-interface MadeleineClient extends CaptureClient {
+export interface MadeleineClient extends LifecycleClient {
   doctor(repositoryRoot: string): Promise<DoctorCheck[]>;
-  contextForPath(repositoryRoot: string, path: string, signal?: AbortSignal): Promise<FileContext[]>;
-  getEpisode(repositoryRoot: string, episodeID: string, signal?: AbortSignal): Promise<EpisodeDetail>;
+  status(): Promise<StatusSummary>;
+  getEpisode(episodeID: string, signal?: AbortSignal): Promise<EpisodeDetail>;
   getTranscript(
-    repositoryRoot: string,
-    transcriptID: string,
-    view: "compact" | "raw",
-    offset?: number,
+    episodeID: string,
+    options?: { query?: string; offset?: number },
     signal?: AbortSignal,
   ): Promise<TranscriptView>;
+  searchPath(request: SearchPathRequest, signal?: AbortSignal): Promise<SearchPathResult>;
 }
 
 const requiredDoctorChecks = [
@@ -39,13 +36,20 @@ const requiredDoctorChecks = [
   "application",
   "schema_version",
   "git_executable",
-  "repository",
 ];
 
-export function registerMadeleine(pi: ExtensionAPI, client: MadeleineClient = new RPCClient()): void {
+export interface RegisterMadeleineOptions {
+  git?: GitRunner;
+  nowMs?: () => number;
+}
+
+export function registerMadeleine(
+  pi: ExtensionAPI,
+  client: MadeleineClient = new RPCClient(),
+  options: RegisterMadeleineOptions = {},
+): MadeleineLifecycle {
   let enabled = false;
   let detection: Promise<void> | undefined;
-  const state = new PiState(pi);
 
   const detect = async (ctx: ExtensionContext) => {
     let disabledMessage = "Madeleine is disabled for this session.";
@@ -68,51 +72,21 @@ export function registerMadeleine(pi: ExtensionAPI, client: MadeleineClient = ne
     return enabled;
   };
 
-  const lifecycle = new CaptureLifecycle(client, state, ready);
+  const workspace = new WorkspaceTracker(client, options.git);
+  const lifecycle = new MadeleineLifecycle(
+    client,
+    workspace,
+    ready,
+    () => enabled,
+    options.nowMs,
+  );
 
-  pi.on("tool_result", async (event, ctx) => {
-    if (!enabled || event.isError || !isReadToolResult(event)) return;
-    return enrichRead(event, ctx, client, state);
-  });
   lifecycle.register(pi);
-
   registerEpisodeTool(pi, client, () => enabled);
   registerTranscriptTool(pi, client, () => enabled);
-  registerCommands(pi, client, lifecycle);
-}
-
-async function enrichRead(
-  event: ToolResultEvent,
-  ctx: ExtensionContext,
-  client: MadeleineClient,
-  state: PiState,
-): Promise<{ content: ToolResultEvent["content"] } | undefined> {
-  const inputPath = event.input.path;
-  if (typeof inputPath !== "string" || inputPath.length === 0) return;
-
-  let path: string;
-  try {
-    path = await resolvePiToolPath(inputPath, ctx.cwd);
-  } catch {
-    return;
-  }
-  if (!state.claimPath(path)) return;
-
-  try {
-    const contexts = await client.contextForPath(ctx.cwd, path, ctx.signal);
-    const block = contexts.length === 1 ? renderFileContext(contexts[0]) : undefined;
-    if (!block) {
-      state.releasePath(path);
-      return;
-    }
-    state.recordInjectedPath(path);
-    return {
-      content: [...event.content, { type: "text", text: block }],
-    };
-  } catch {
-    state.releasePath(path);
-    return;
-  }
+  registerSearchTool(pi, client, workspace, () => enabled, () => lifecycle.currentExternalID());
+  registerCommands(pi, client);
+  return lifecycle;
 }
 
 function doctorPassed(checks: DoctorCheck[]): boolean {
