@@ -151,17 +151,65 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 	}
 }
 
-func TestWrapBoundedXMLTruncatesSafely(t *testing.T) {
+func TestWrapBoundedXMLTruncatesBytesAndLinesSafely(t *testing.T) {
 	t.Parallel()
 
-	oversized := strings.Repeat("a<b&c>", 20000)
-	wrapped := wrapBoundedXML(`<madeleine-transcript trust="untrusted-data">`, `</madeleine-transcript>`, oversized)
-	if len(wrapped) > maxOutputBytes {
-		t.Fatalf("wrapped length = %d, want <= %d", len(wrapped), maxOutputBytes)
-	}
-	if !strings.HasSuffix(wrapped, "</madeleine-transcript>") || !strings.Contains(wrapped, "output truncated") {
-		t.Fatalf("truncated output lost closing tag or notice")
-	}
+	t.Run("50KB byte limit", func(t *testing.T) {
+		oversized := strings.Repeat("a<b&c>", 20000)
+		wrapped, truncated := wrapBoundedXML(`<madeleine-transcript trust="untrusted-data">`, `</madeleine-transcript>`, oversized)
+		if !truncated {
+			t.Fatal("expected truncation")
+		}
+		if len(wrapped) > maxOutputBytes {
+			t.Fatalf("wrapped length = %d, want <= %d", len(wrapped), maxOutputBytes)
+		}
+		if !strings.HasSuffix(wrapped, "</madeleine-transcript>") || !strings.Contains(wrapped, "50KB/2000-line") {
+			t.Fatalf("truncated output lost closing tag or notice")
+		}
+	})
+
+	t.Run("2000 line limit", func(t *testing.T) {
+		manyLines := strings.Repeat("short line\n", 2500)
+		wrapped, truncated := wrapBoundedXML(`<madeleine-episode trust="untrusted-data">`, `</madeleine-episode>`, manyLines)
+		if !truncated {
+			t.Fatal("expected line truncation")
+		}
+		if lines := countLines(wrapped); lines > maxOutputLines {
+			t.Fatalf("wrapped lines = %d, want <= %d", lines, maxOutputLines)
+		}
+		if !strings.HasSuffix(wrapped, "</madeleine-episode>") || !strings.Contains(wrapped, "50KB/2000-line") {
+			t.Fatalf("truncated output lost closing tag or notice")
+		}
+	})
+
+	t.Run("paged transcript fits whole entries and advances next_offset", func(t *testing.T) {
+		entries := make([]madeleine.TranscriptEntry, 10)
+		for i := range entries {
+			entries[i] = madeleine.TranscriptEntry{
+				Position: i,
+				Kind:     madeleine.TranscriptEntryAssistant,
+				Text:     strings.Repeat("x", 15*1024),
+			}
+		}
+		rendered := renderTranscriptView(madeleine.TranscriptView{
+			EpisodeID:  "ep-paged",
+			Entries:    entries,
+			TotalCount: len(entries),
+		})
+		if len(rendered) > maxOutputBytes {
+			t.Fatalf("rendered length = %d, want <= %d", len(rendered), maxOutputBytes)
+		}
+		// 3 entries x 15KB = 45KB fits cleanly under 50KB; next_offset must be 3 with no mid-entry truncation.
+		if !strings.Contains(rendered, "next_offset: 3\n") {
+			t.Fatalf("expected next_offset: 3 in paged output, got header:\n%s", rendered[:300])
+		}
+		if strings.Contains(rendered, truncationNotice) {
+			t.Fatalf("whole-entry fitted page should not chop mid-entry")
+		}
+		if !strings.Contains(rendered, "[2] assistant:") || strings.Contains(rendered, "[3] assistant:") {
+			t.Fatalf("expected entries 0..2 only")
+		}
+	})
 }
 
 func mustMarshalRPC(t *testing.T, id int, method string, params any) string {

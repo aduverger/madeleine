@@ -105,10 +105,10 @@ A clean v0.2 Go application and SQLite store with:
    - *Where guessed:* Plan 13 specified commit-subject fallback for pending Episodes, leaving uncommitted pre-commit compaction Episodes unspecified.
    - *What was chosen:* Return `"(summary pending)"` until `episode.publish` lands.
    - *What we would have asked:* Would you prefer a truncated snippet of the Episode's first user turn instead of `"(summary pending)"`?
-5. **MCP output cap (64 KiB) and `madeleine_search` optional `repository_root`.**
+5. **MCP output cap (50 KiB / 2,000 lines) and `madeleine_search` optional `repository_root`.**
    - *Where guessed:* Plan 13 required output-size bounds without a specific limit and omitted how relative paths resolve in workspace mode.
-   - *What was chosen:* 64 KiB UTF-8/XML-entity-safe truncation cap, plus optional `repository_root` on `madeleine_search` (absolute paths auto-resolve their repo via upward `.git` lookup).
-   - *What we would have asked:* Is 64 KiB appropriate for small-context models, or should the MCP output cap be tighter (e.g., 16–32 KiB)?
+   - *What was chosen:* Aligned with Pi's built-in 50 KiB / 2,000-line cap (and lossless whole-entry fitting with adjusted `next_offset` on paged `madeleine_transcript`), plus optional `repository_root` on `madeleine_search` (absolute paths auto-resolve their repo via upward `.git` lookup).
+   - *Resolved:* User confirmed mirroring Pi's 50 KiB / 2,000-line truncation.
 6. **Read-only migration check on `Open` and `--root` in `ChangedPaths`.**
    - *Where guessed:* Minor implementation details around startup locking and root-commit landing.
    - *What was chosen:* Check `schema_migrations` read-only before starting any migration write transaction, and pass `--root` to `git diff-tree` so root commits intersect modified paths properly.
