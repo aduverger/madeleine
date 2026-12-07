@@ -105,10 +105,14 @@ func handleHookEvent(
 	spawn func(args ...string),
 ) hookResponse {
 	var resp hookResponse
-	_ = withConversationState(stateDir, payload.ConversationID, func(state *ConversationState, existed bool) error {
+	_ = withConversationState(stateDir, payload.ConversationID, func(state *ConversationState) error {
+		if state.NeedsHydration && (payload.HookEventName == "SessionStart" || strings.TrimSpace(payload.TranscriptPath) != "") {
+			hydrateResumedState(ctx, payload, home, state)
+			state.NeedsHydration = false
+		}
 		switch payload.HookEventName {
 		case "SessionStart":
-			handleSessionStart(ctx, payload, home, state, existed, spawn)
+			handleSessionStart(ctx, payload, state, spawn)
 		case "PreInvocation":
 			handlePreInvocation(ctx, payload, home, state, spawn)
 		case "PostToolUse":
@@ -126,15 +130,9 @@ func handleHookEvent(
 func handleSessionStart(
 	ctx context.Context,
 	payload HookPayload,
-	home string,
 	state *ConversationState,
-	existed bool,
 	spawn func(args ...string),
 ) {
-	if !existed {
-		hydrateResumedState(ctx, payload, home, state)
-	}
-
 	for _, root := range discoverPayloadWorktrees(payload) {
 		state.addKnownWorktree(root)
 		snapshotWorktreeHead(ctx, state, root, false)

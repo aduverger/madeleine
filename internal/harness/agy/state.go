@@ -22,6 +22,7 @@ type PendingInjection struct {
 
 type ConversationState struct {
 	ConversationID      string             `json:"conversation_id"`
+	NeedsHydration      bool               `json:"needs_hydration,omitempty"`
 	LastStepIndex       int                `json:"last_step_index"`
 	LastCheckpointStep  int                `json:"last_checkpoint_step"`
 	TurnStartedAt       string             `json:"turn_started_at,omitempty"`
@@ -36,6 +37,7 @@ type ConversationState struct {
 func newConversationState(conversationID string) ConversationState {
 	return ConversationState{
 		ConversationID:      conversationID,
+		NeedsHydration:      true,
 		LastStepIndex:       -1,
 		LastCheckpointStep:  -1,
 		TurnHeadByWorktree:  make(map[string]string),
@@ -86,7 +88,7 @@ func resolveStateDir(pluginData, home string) (string, error) {
 
 func withConversationState(
 	stateDir, conversationID string,
-	operation func(state *ConversationState, existed bool) error,
+	operation func(state *ConversationState) error,
 ) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return fmt.Errorf("create agy state dir: %w", err)
@@ -110,20 +112,18 @@ func withConversationState(
 	}()
 
 	state := newConversationState(conversationID)
-	existed := false
 	if raw, readErr := os.ReadFile(statePath); readErr == nil && len(raw) > 0 {
 		var loaded ConversationState
 		if json.Unmarshal(raw, &loaded) == nil {
 			state = loaded
 			state.ConversationID = conversationID
-			existed = true
 		}
 	} else if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return fmt.Errorf("read agy state: %w", readErr)
 	}
 	state.ensureMaps()
 
-	if err := operation(&state, existed); err != nil {
+	if err := operation(&state); err != nil {
 		return err
 	}
 

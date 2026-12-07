@@ -593,6 +593,19 @@ func TestHookCompactionCreatesTier1AndResurfacesAfterCheckpoint(t *testing.T) {
 	writeTestFile(t, workFile, "package main\n")
 
 	transcriptPath := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+	opts := HookOptions{
+		Home:          home,
+		PluginData:    pluginData,
+		SpawnDetached: func(...string) {},
+	}
+
+	invokeHookJSON(t, HookPayload{
+		HookEventName:  "SessionStart",
+		ConversationID: "agy-conv-compact",
+		CWD:            repo,
+		TranscriptPath: transcriptPath,
+	}, opts)
+
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	writeTestFile(t, transcriptPath, strings.Join([]string{
 		`{"step_index":0,"type":"USER_INPUT","created_at":"` + nowStr + `","content":"<USER_REQUEST>\nImplement feature\n</USER_REQUEST>"}`,
@@ -600,12 +613,6 @@ func TestHookCompactionCreatesTier1AndResurfacesAfterCheckpoint(t *testing.T) {
 		`{"step_index":2,"type":"USER_INPUT","created_at":"` + nowStr + `","content":"<USER_REQUEST>\n/compact\n</USER_REQUEST>"}`,
 		`{"step_index":3,"type":"CHECKPOINT","created_at":"` + nowStr + `","content":"# Resuming from a compaction"}`,
 	}, "\n")+"\n")
-
-	opts := HookOptions{
-		Home:          home,
-		PluginData:    pluginData,
-		SpawnDetached: func(...string) {},
-	}
 
 	// Next PreInvocation after /compact detects CHECKPOINT, persists Tier 1 Episode, and bumps epoch.
 	invokeHookJSON(t, HookPayload{
@@ -669,6 +676,94 @@ func TestHookCompactionCreatesTier1AndResurfacesAfterCheckpoint(t *testing.T) {
 	}
 	if len(pending[0].Episode.Commits) != 1 || pending[0].Episode.Commits[0].CurrentSHA != commitSHA {
 		t.Fatalf("expected Tier 1 episode linked to %s, got commits %+v", commitSHA, pending[0].Episode.Commits)
+	}
+}
+
+func TestHookMidSessionFirstEventHydratesWithoutBackfill(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	pluginData := t.TempDir()
+	repo := initTestGitRepo(t)
+	writeTestFile(t, filepath.Join(repo, "init.txt"), "init\n")
+	gitCommitAll(t, repo, "init")
+
+	oldFile := filepath.Join(repo, "legacy.go")
+	newFile := filepath.Join(repo, "fresh.go")
+	writeTestFile(t, oldFile, "package main\n")
+	writeTestFile(t, newFile, "package main\n")
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	initialLines := []string{
+		`{"step_index":0,"type":"USER_INPUT","created_at":"` + nowStr + `","content":"<USER_REQUEST>\nOld task 1\n</USER_REQUEST>"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"` + nowStr + `","content":"Edited legacy.go.","tool_calls":[{"name":"write_file","args":{"Path":` + string(mustJSON(t, oldFile)) + `}}]}`,
+		`{"step_index":3,"type":"CHECKPOINT","created_at":"` + nowStr + `","content":"# Historical compaction 1"}`,
+		`{"step_index":4,"type":"USER_INPUT","created_at":"` + nowStr + `","content":"<USER_REQUEST>\nOld task 2\n</USER_REQUEST>"}`,
+		`{"step_index":5,"type":"PLANNER_RESPONSE","created_at":"` + nowStr + `","content":"Edited legacy.go again.","tool_calls":[{"name":"edit_file","args":{"Path":` + string(mustJSON(t, oldFile)) + `}}]}`,
+		`{"step_index":7,"type":"CHECKPOINT","created_at":"` + nowStr + `","content":"# Historical compaction 2"}`,
+	}
+	transcriptPath := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+	writeTestFile(t, transcriptPath, strings.Join(initialLines, "\n")+"\n")
+
+	opts := HookOptions{
+		Home:          home,
+		PluginData:    pluginData,
+		SpawnDetached: func(...string) {},
+	}
+
+	// Simulate an already-open conversation whose first event omits TranscriptPath,
+	// followed by PreInvocation with TranscriptPath (no SessionStart fired).
+	invokeHookJSON(t, HookPayload{
+		HookEventName:  "PostInvocation",
+		ConversationID: "agy-conv-mid-session",
+		CWD:            repo,
+	}, opts)
+	invokeHookJSON(t, HookPayload{
+		HookEventName:  "PreInvocation",
+		ConversationID: "agy-conv-mid-session",
+		CWD:            repo,
+		InvocationNum:  0,
+		TranscriptPath: transcriptPath,
+	}, opts)
+
+	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
+	if err != nil {
+		t.Fatalf("open service: %v", err)
+	}
+	defer service.Close()
+
+	pending, err := service.ListPendingEpisodes(ctx, madeleine.ListPendingRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("list pending: %v", err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("expected 0 backfilled episodes on mid-session attach, got %d", len(pending))
+	}
+
+	// A subsequent compaction after attaching must still capture only the new slice.
+	updatedLines := append(initialLines,
+		`{"step_index":8,"type":"USER_INPUT","created_at":"`+nowStr+`","content":"<USER_REQUEST>\nNew post-install task\n</USER_REQUEST>"}`,
+		`{"step_index":9,"type":"PLANNER_RESPONSE","created_at":"`+nowStr+`","content":"Edited fresh.go.","tool_calls":[{"name":"write_file","args":{"Path":`+string(mustJSON(t, newFile))+`}}]}`,
+		`{"step_index":11,"type":"CHECKPOINT","created_at":"`+nowStr+`","content":"# New compaction"}`,
+	)
+	writeTestFile(t, transcriptPath, strings.Join(updatedLines, "\n")+"\n")
+
+	invokeHookJSON(t, HookPayload{
+		HookEventName:  "PreInvocation",
+		ConversationID: "agy-conv-mid-session",
+		CWD:            repo,
+		InvocationNum:  0,
+		TranscriptPath: transcriptPath,
+	}, opts)
+
+	pending, err = service.ListPendingEpisodes(ctx, madeleine.ListPendingRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("list pending after new compaction: %v", err)
+	}
+	if len(pending) != 1 {
+		t.Fatalf("got %d pending episodes after new compaction, want 1", len(pending))
+	}
+	if len(pending[0].Episode.Files) != 1 || pending[0].Episode.Files[0].Path != "fresh.go" {
+		t.Fatalf("expected only fresh.go in new episode, got files %+v", pending[0].Episode.Files)
 	}
 }
 
