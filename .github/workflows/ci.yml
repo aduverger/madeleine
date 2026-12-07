@@ -27,7 +27,7 @@ jobs:
           cache-dependency-path: harnesses/pi/package-lock.json
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2
+          version: v2.15
       - run: make fmt-check test vet build
       - run: npm ci
         working-directory: harnesses/pi
