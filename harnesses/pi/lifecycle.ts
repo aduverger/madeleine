@@ -31,8 +31,14 @@ const commitClockToleranceMs = 5_000;
 
 export interface LifecycleClient extends SummaryClient, WorkspaceClient {
   bumpCompaction(externalID: string, signal?: AbortSignal): Promise<Conversation>;
+  listConversationBoundaries(externalID: string, signal?: AbortSignal): Promise<string[]>;
   createEpisode(request: CreateEpisodeRequest, signal?: AbortSignal): Promise<CreateEpisodeResult>;
-  syncRebases(repositoryRoot: string, externalID?: string, signal?: AbortSignal): Promise<SyncRebasesResult>;
+  syncRebases(
+    repositoryRoot: string,
+    externalID?: string,
+    commitSHAs?: string[],
+    signal?: AbortSignal,
+  ): Promise<SyncRebasesResult>;
   contextForPaths(request: ContextRequest, signal?: AbortSignal): Promise<FileContext[]>;
 }
 
@@ -94,8 +100,23 @@ export class MadeleineLifecycle {
       : uuidv7();
     this.turnStartedAtMs = this.nowMs();
 
-    // Observe cwd repo if it is a Git repository (triggers background reconciliation).
-    void this.workspace
+    // Hydrate persisted episode boundaries on resumed sessions so prior work is never re-ingested.
+    const existingEntries = ctx.sessionManager.getEntries();
+    if (existingEntries.length > 0) {
+      try {
+        const boundaries = await this.client.listConversationBoundaries(
+          this.externalID,
+          this.workController.signal,
+        );
+        seedPersistedEntryIDs(existingEntries, boundaries, this.persistedEntryIDs);
+      } catch {
+        // Fail open.
+      }
+    }
+
+    // Observe cwd repo if it is a Git repository so HEAD is snapshotted before the first turn
+    // (reconciliation inside resolveForPath remains fire-and-forget).
+    await this.workspace
       .resolveForPath(ctx.cwd, this.workController.signal, this.workController.signal)
       .catch(() => undefined);
 
@@ -268,6 +289,7 @@ export class MadeleineLifecycle {
 
       const cutoffMs = this.turnStartedAtMs - commitClockToleranceMs;
       const newCommits: EpisodeCommitInput[] = [];
+      const recentSHAsByRepo = new Map<string, string[]>();
       for (const delta of deltas) {
         for (const commit of delta.commits) {
           const committerMs = Date.parse(commit.committerDate);
@@ -280,6 +302,9 @@ export class MadeleineLifecycle {
               repository_root: delta.info.worktreeRoot,
               sha: commit.sha,
             });
+            const list = recentSHAsByRepo.get(delta.info.worktreeRoot) ?? [];
+            list.push(commit.sha);
+            recentSHAsByRepo.set(delta.info.worktreeRoot, list);
           }
         }
       }
@@ -313,6 +338,7 @@ export class MadeleineLifecycle {
         await this.client.syncRebases(
           delta.info.worktreeRoot,
           this.externalID,
+          recentSHAsByRepo.get(delta.info.worktreeRoot),
           this.workController.signal,
         );
       }
@@ -342,5 +368,23 @@ export class MadeleineLifecycle {
       }
     }
     return files;
+  }
+}
+
+function seedPersistedEntryIDs(
+  allEntries: Array<{ id: string; parentId: string | null }>,
+  boundaryCursors: string[],
+  target: Set<string>,
+): void {
+  if (boundaryCursors.length === 0) return;
+  const byID = new Map(allEntries.map((entry) => [entry.id, entry]));
+  for (const boundary of boundaryCursors) {
+    let cursor: string | null = boundary;
+    while (cursor && !target.has(cursor)) {
+      const entry = byID.get(cursor);
+      if (!entry) break;
+      target.add(cursor);
+      cursor = entry.parentId;
+    }
   }
 }

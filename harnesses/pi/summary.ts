@@ -73,6 +73,9 @@ export class SummaryQueue {
           const summary = await generateEpisodeSummary(input, ctx, controller.signal, this.env);
           await this.client.publishEpisode(episodeID, summary.l1, summary.l2, controller.signal);
         } catch {
+          if (controller.signal.aborted) {
+            this.attemptedEpisodeIDs.delete(episodeID);
+          }
           // Fail open: episode remains pending and will be retried in a future session.
         }
       }
@@ -84,6 +87,7 @@ export class SummaryQueue {
   stop(): void {
     this.controller?.abort();
     this.controller = undefined;
+    this.attemptedEpisodeIDs.clear();
   }
 
   async waitForIdle(): Promise<void> {

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestRebasePatchIDAndGitHubSquashMerge(t *testing.T) {
@@ -470,4 +471,104 @@ func installFakeGH(t *testing.T, script string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestSyncRebasesDoesNotLinkUncommittedEpisodeToHistoricalOrRebasedCommits(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	repo := newTestGitRepository(t, "")
+	writeRepoFile(t, repo, "a.go", "package a // base\n")
+	writeRepoFile(t, repo, "main.go", "package main\n")
+	baseSHA := commitRepo(t, repo, "base", "2026-01-01T10:00:00Z")
+	setOriginHead(t, repo, "main", baseSHA)
+
+	// Earlier commit C0 on feature branch modifies a.go and belongs to Episode E1.
+	git(t, repo, "checkout", "-b", "feat/safe-tier1")
+	writeRepoFile(t, repo, "a.go", "package a // c0\n")
+	c0SHA := commitRepo(t, repo, "feat: c0 on a.go", "2026-01-02T10:00:00Z")
+
+	service, err := Open(ctx, Options{Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	conv := ConversationKey{Harness: HarnessPi, ExternalID: "conv-safe"}
+	if _, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+		ConversationKey: conv,
+		BoundaryCursor:  "ep-1",
+		StartedAt:       time.Date(2026, 1, 2, 9, 55, 0, 0, time.UTC),
+		EndedAt:         time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC),
+		Entries:         sampleEntries("Committed C0."),
+		Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
+		Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: c0SHA}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Uncommitted Tier 1 Episode E2 later edits a.go (e.g., compacted before committing).
+	ep2, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+		ConversationKey: conv,
+		BoundaryCursor:  "ep-2",
+		StartedAt:       time.Date(2026, 1, 2, 11, 0, 0, 0, time.UTC),
+		EndedAt:         time.Date(2026, 1, 2, 11, 5, 0, 0, time.UTC),
+		Entries:         sampleEntries("Uncommitted Tier 1 draft on a.go."),
+		Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance origin/main and rebase C0 -> C0' (while E2's edits remain uncommitted).
+	git(t, repo, "checkout", "main")
+	writeRepoFile(t, repo, "main.go", "package main // advance\n")
+	newMain := commitRepo(t, repo, "chore: main advance", "2026-01-03T10:00:00Z")
+	setOriginHead(t, repo, "main", newMain)
+
+	git(t, repo, "checkout", "feat/safe-tier1")
+	git(t, repo, "rebase", "origin/main")
+	rebasedC0 := gitOutput(t, repo, "rev-parse", "HEAD")
+
+	// SyncRebases with rebasedC0 must update E1's commit SHA and MUST NOT link uncommitted E2!
+	syncRebaseRes, err := service.SyncRebases(ctx, SyncRebasesRequest{
+		RepositoryRoot:  repo,
+		ConversationKey: &conv,
+		CommitSHAs:      []string{rebasedC0},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if syncRebaseRes.UpdatedCommits != 1 || syncRebaseRes.LinkedEpisodes != 0 {
+		t.Fatalf("rebase sync = %#v, want UpdatedCommits=1 LinkedEpisodes=0", syncRebaseRes)
+	}
+	detailBeforeCommit, err := service.GetEpisode(ctx, EpisodeRequest{EpisodeID: ep2.Episode.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detailBeforeCommit.Commits) != 0 {
+		t.Fatalf("uncommitted E2 was wrongly linked during rebase: %#v", detailBeforeCommit.Commits)
+	}
+
+	// Now user actually commits E2's edits on a.go -> passing newCommitSHA links E2!
+	writeRepoFile(t, repo, "a.go", "package a // e2 committed\n")
+	newCommitSHA := commitRepo(t, repo, "feat: commit e2 draft", "2026-01-04T10:00:00Z")
+	syncCommitRes, err := service.SyncRebases(ctx, SyncRebasesRequest{
+		RepositoryRoot:  repo,
+		ConversationKey: &conv,
+		CommitSHAs:      []string{newCommitSHA},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if syncCommitRes.LinkedEpisodes != 1 {
+		t.Fatalf("commit sync = %#v, want LinkedEpisodes=1", syncCommitRes)
+	}
+	detailAfterCommit, err := service.GetEpisode(ctx, EpisodeRequest{EpisodeID: ep2.Episode.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detailAfterCommit.Commits) != 1 || detailAfterCommit.Commits[0].CurrentSHA != newCommitSHA {
+		t.Fatalf("E2 commits after genuine commit = %#v, want %s", detailAfterCommit.Commits, newCommitSHA)
+	}
 }

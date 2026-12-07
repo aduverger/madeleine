@@ -113,4 +113,76 @@ describe("summary model selection, single-pass truncation, and queue", () => {
     expect(published).toHaveLength(1);
     queue.stop();
   });
+
+  it("retries an episode aborted by stop() (e.g., /new or /resume) on the next drain", async () => {
+    const published: string[] = [];
+    const pending: PendingEpisode[] = [
+      {
+        episode: {
+          id: "ep-aborted",
+          conversation_id: "c1",
+          conversation_key: { harness: "pi", external_id: "e1" },
+          harness: "pi",
+          boundary_cursor: "b1",
+          compaction_epoch: 0,
+          summary_status: "pending",
+          files: [{ repository_id: "r1", path: "a.ts", landed: false }],
+          entry_count: 1,
+          started_at: "2026-01-01T00:00:00Z",
+          ended_at: "2026-01-01T00:01:00Z",
+          created_at: "2026-01-01T00:01:00Z",
+        },
+        entries: [{ kind: "user", text: "Fix bug" }],
+      },
+    ];
+
+    const client = {
+      async listPendingEpisodes() {
+        return pending;
+      },
+      async publishEpisode(id: string, l1: string, l2: string) {
+        published.push(id);
+        return { ...pending[0]!.episode, summary_status: "published" as const, l1, l2 };
+      },
+    };
+
+    const model = fakeModel("anthropic", "claude-sonnet-4");
+    let firstCall = true;
+    let blockedResolve: (() => void) | undefined;
+    const blocked = new Promise<void>((r) => {
+      blockedResolve = r;
+    });
+    const ctx = {
+      model,
+      modelRegistry: {
+        getAvailable: () => [model],
+        hasConfiguredAuth: () => true,
+        async complete(_model: unknown, _req: unknown, opts?: { signal?: AbortSignal }) {
+          if (firstCall) {
+            firstCall = false;
+            blockedResolve?.();
+            await new Promise<void>((_resolve, reject) => {
+              opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+            });
+          }
+          return {
+            role: "assistant",
+            stopReason: "stop",
+            content: [{ type: "text", text: JSON.stringify({ l1: "Fixed after retry.", l2: "Brief." }) }],
+          };
+        },
+      },
+    } as any;
+
+    const queue = new SummaryQueue(client);
+    queue.enqueueDrain(ctx);
+    await blocked;
+    queue.stop();
+    await queue.waitForIdle();
+    expect(published).toEqual([]);
+
+    queue.enqueueDrain(ctx);
+    await queue.waitForIdle();
+    expect(published).toEqual(["ep-aborted"]);
+  });
 });

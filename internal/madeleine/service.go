@@ -79,6 +79,22 @@ func (s *Service) BumpCompactionEpoch(ctx context.Context, request BumpCompactio
 	return conversation, nil
 }
 
+func (s *Service) ListConversationBoundaries(ctx context.Context, request ConversationBoundariesRequest) ([]string, error) {
+	if err := validateConversationKey(request.ConversationKey); err != nil {
+		return nil, wrapError("list conversation boundaries", request.ConversationKey.ExternalID, err)
+	}
+	cursors, err := s.database.ListConversationBoundaries(
+		ctx, string(request.ConversationKey.Harness), request.ConversationKey.ExternalID,
+	)
+	if err != nil {
+		return nil, wrapError("list conversation boundaries", request.ConversationKey.ExternalID, err)
+	}
+	if cursors == nil {
+		return []string{}, nil
+	}
+	return cursors, nil
+}
+
 func validateConversationKey(key ConversationKey) error {
 	if strings.TrimSpace(string(key.Harness)) == "" || strings.TrimSpace(key.ExternalID) == "" {
 		return fmt.Errorf("%w: conversation key requires harness and external_id", ErrInvalidState)

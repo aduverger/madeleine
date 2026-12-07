@@ -70,6 +70,16 @@ func TestEveryRPCv2Method(t *testing.T) {
 		t.Fatalf("created = %#v", created)
 	}
 
+	// 3b. conversation.boundaries
+	boundariesResp := callRPC(t, ctx, home, "conversation.boundaries", madeleine.ConversationBoundariesRequest{
+		ConversationKey: convKey,
+	})
+	var boundaries []string
+	decodeResult(t, boundariesResp, &boundaries)
+	if len(boundaries) != 1 || boundaries[0] != "cursor-1" {
+		t.Fatalf("boundaries = %#v, want [cursor-1]", boundaries)
+	}
+
 	// 4. episode.sync_rebases
 	syncResp := callRPC(t, ctx, home, "episode.sync_rebases", madeleine.SyncRebasesRequest{
 		RepositoryRoot: repository,

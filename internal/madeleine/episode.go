@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/aduverger/madeleine/internal/gitcmd"
@@ -193,19 +194,19 @@ func (s *Service) CreateEpisode(ctx context.Context, request CreateEpisodeReques
 				ObservedAt:   now,
 			})
 
-			uncommittedIDs, err := transaction.FindUncommittedEpisodeIDsForPaths(
+			uncommitted, err := transaction.FindUncommittedEpisodesForPaths(
 				ctx, conversation.ID, c.repositoryID, c.changedPaths,
 			)
 			if err != nil {
 				return err
 			}
-			for _, priorEpisodeID := range uncommittedIDs {
-				if priorEpisodeID == episodeRecord.ID {
+			for _, priorEpisode := range uncommitted {
+				if priorEpisode.ID == episodeRecord.ID {
 					continue
 				}
 				commitRecords = append(commitRecords, store.EpisodeCommitRecord{
 					RepositoryID: c.repositoryID,
-					EpisodeID:    priorEpisodeID,
+					EpisodeID:    priorEpisode.ID,
 					OriginalSHA:  c.sha,
 					CurrentSHA:   c.sha,
 					PatchID:      c.patchID,
@@ -299,6 +300,16 @@ func (s *Service) SyncRebases(ctx context.Context, request SyncRebasesRequest) (
 		}
 	}
 
+	linkableSHAs := make(map[string]bool, len(request.CommitSHAs))
+	for _, sha := range request.CommitSHAs {
+		if trimmed := strings.TrimSpace(sha); trimmed != "" {
+			linkableSHAs[trimmed] = true
+		}
+	}
+	if len(linkableSHAs) == 0 {
+		conversationID = ""
+	}
+
 	if len(unlanded) == 0 && conversationID == "" {
 		return SyncRebasesResult{RepositoryID: repo.ID}, nil
 	}
@@ -309,7 +320,7 @@ func (s *Service) SyncRebases(ctx context.Context, request SyncRebasesRequest) (
 		if patchID, patchErr := gitcmd.PatchID(ctx, repo.WorktreeRoot, c.SHA); patchErr == nil {
 			patchIDBySHA[c.SHA] = patchID
 		}
-		if conversationID != "" {
+		if conversationID != "" && linkableSHAs[c.SHA] {
 			if paths, pathErr := gitcmd.ChangedPaths(ctx, repo.WorktreeRoot, c.SHA); pathErr == nil {
 				changedBySHA[c.SHA] = paths
 			}
@@ -333,29 +344,35 @@ func (s *Service) SyncRebases(ctx context.Context, request SyncRebasesRequest) (
 			}
 			updatedCommits += matched
 
-			if conversationID != "" && len(changedBySHA[c.SHA]) > 0 {
-				uncommittedIDs, err := transaction.FindUncommittedEpisodeIDsForPaths(
+			// Retroactively link Tier 1 uncommitted Episodes only for explicitly observed new commits
+			// that were not rebased from an existing unlanded commit and do not predate the Episode.
+			if conversationID != "" && matched == 0 && linkableSHAs[c.SHA] && len(changedBySHA[c.SHA]) > 0 {
+				uncommitted, err := transaction.FindUncommittedEpisodesForPaths(
 					ctx, conversationID, string(repo.ID), changedBySHA[c.SHA],
 				)
 				if err != nil {
 					return err
 				}
-				if len(uncommittedIDs) > 0 {
-					links := make([]store.EpisodeCommitRecord, len(uncommittedIDs))
-					for i, epID := range uncommittedIDs {
-						links[i] = store.EpisodeCommitRecord{
-							RepositoryID: string(repo.ID),
-							EpisodeID:    epID,
-							OriginalSHA:  c.SHA,
-							CurrentSHA:   c.SHA,
-							PatchID:      patchID,
-							AuthorEmail:  c.AuthorEmail,
-							AuthorDate:   c.AuthorDate,
-							Subject:      c.Subject,
-							Branch:       branch,
-							ObservedAt:   now,
-						}
+				commitAuthorTime, hasAuthorTime := parseCommitTime(c.AuthorDate)
+				links := make([]store.EpisodeCommitRecord, 0, len(uncommitted))
+				for _, ep := range uncommitted {
+					if hasAuthorTime && ep.StartedAt.After(commitAuthorTime.Add(5*time.Second)) {
+						continue
 					}
+					links = append(links, store.EpisodeCommitRecord{
+						RepositoryID: string(repo.ID),
+						EpisodeID:    ep.ID,
+						OriginalSHA:  c.SHA,
+						CurrentSHA:   c.SHA,
+						PatchID:      patchID,
+						AuthorEmail:  c.AuthorEmail,
+						AuthorDate:   c.AuthorDate,
+						Subject:      c.Subject,
+						Branch:       branch,
+						ObservedAt:   now,
+					})
+				}
+				if len(links) > 0 {
 					if err := transaction.InsertEpisodeCommits(ctx, links); err != nil {
 						return err
 					}
@@ -857,6 +874,16 @@ func prepareEpisodeCommits(
 		})
 	}
 	return commits, nil
+}
+
+func parseCommitTime(raw string) (time.Time, bool) {
+	if parsed, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return parsed, true
+	}
+	if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+		return parsed, true
+	}
+	return time.Time{}, false
 }
 
 func updateMatchingRebasedCommits(

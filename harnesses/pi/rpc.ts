@@ -4,6 +4,7 @@ import type { TranscriptEntry } from "./transcript.ts";
 
 const protocolVersion = 2;
 const defaultTimeoutMs = 5_000;
+const defaultBackgroundTimeoutMs = 30_000;
 const defaultMaxOutputBytes = 16 * 1024 * 1024;
 
 export const binaryInstallMessage =
@@ -242,6 +243,7 @@ interface RPCClientOptions {
 export class RPCClient {
   readonly binary: string;
   private readonly timeoutMs: number;
+  private readonly backgroundTimeoutMs: number;
   private readonly maxOutputBytes: number;
   private readonly environment: NodeJS.ProcessEnv;
 
@@ -250,6 +252,7 @@ export class RPCClient {
     const configuredBinary = this.environment.MADELEINE_BIN;
     this.binary = configuredBinary?.trim() || "madeleine";
     this.timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
+    this.backgroundTimeoutMs = options.timeoutMs ?? defaultBackgroundTimeoutMs;
     this.maxOutputBytes = options.maxOutputBytes ?? defaultMaxOutputBytes;
   }
 
@@ -290,6 +293,15 @@ export class RPCClient {
     );
   }
 
+  async listConversationBoundaries(externalID: string, signal?: AbortSignal): Promise<string[]> {
+    return this.call(
+      "conversation.boundaries",
+      { conversation_key: { harness: "pi", external_id: externalID } },
+      validateStringArray,
+      signal,
+    );
+  }
+
   async createEpisode(request: CreateEpisodeRequest, signal?: AbortSignal): Promise<CreateEpisodeResult> {
     return this.call("episode.create", request, validateCreateEpisodeResult, signal);
   }
@@ -297,13 +309,23 @@ export class RPCClient {
   async syncRebases(
     repositoryRoot: string,
     externalID?: string,
+    commitSHAs?: string[],
     signal?: AbortSignal,
   ): Promise<SyncRebasesResult> {
     const params: Record<string, unknown> = { repository_root: repositoryRoot };
     if (externalID) {
       params.conversation_key = { harness: "pi", external_id: externalID };
     }
-    return this.call("episode.sync_rebases", params, validateSyncRebasesResult, signal);
+    if (commitSHAs && commitSHAs.length > 0) {
+      params.commit_shas = commitSHAs;
+    }
+    return this.call(
+      "episode.sync_rebases",
+      params,
+      validateSyncRebasesResult,
+      signal,
+      this.backgroundTimeoutMs,
+    );
   }
 
   async listPendingEpisodes(limit = 20, signal?: AbortSignal): Promise<PendingEpisode[]> {
@@ -329,6 +351,7 @@ export class RPCClient {
       { repository_root: repositoryRoot, batch_limit: batchLimit },
       validateReconcileResult,
       signal,
+      this.backgroundTimeoutMs,
     );
   }
 
@@ -366,9 +389,10 @@ export class RPCClient {
     params: unknown,
     validateResult: (value: unknown) => T,
     signal?: AbortSignal,
+    timeoutMs = this.timeoutMs,
   ): Promise<T> {
     const request = JSON.stringify({ protocol_version: protocolVersion, params });
-    const processResult = await this.run(["rpc", method], request, signal);
+    const processResult = await this.run(["rpc", method], request, signal, timeoutMs);
     const response = decodeEnvelope(processResult.stdout);
 
     if (!response.ok) {
@@ -387,7 +411,12 @@ export class RPCClient {
     return validateResult(response.result);
   }
 
-  private run(args: string[], input?: string, signal?: AbortSignal): Promise<ProcessResult> {
+  private run(
+    args: string[],
+    input?: string,
+    signal?: AbortSignal,
+    timeoutMs = this.timeoutMs,
+  ): Promise<ProcessResult> {
     return new Promise((resolve, reject) => {
       let child;
       try {
@@ -421,7 +450,7 @@ export class RPCClient {
       const cancel = () => fail(new AdapterError("cancelled", "Madeleine request was cancelled"));
       const timeout = setTimeout(
         () => fail(new AdapterError("timeout", "Madeleine request timed out")),
-        this.timeoutMs,
+        timeoutMs,
       );
 
       if (signal?.aborted) {
@@ -746,6 +775,13 @@ function isSummaryStatus(value: unknown): value is SummaryStatus {
 
 function isVisibilityScope(value: unknown): value is VisibilityScope {
   return value === "landed" || value === "branch" || value === "session";
+}
+
+function validateStringArray(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
+    throw invalidResult();
+  }
+  return value;
 }
 
 function invalidResult(): AdapterError {

@@ -96,6 +96,10 @@ type BumpCompactionRequest struct {
 	ConversationKey ConversationKey `json:"conversation_key"`
 }
 
+type ConversationBoundariesRequest struct {
+	ConversationKey ConversationKey `json:"conversation_key"`
+}
+
 type CreateEpisodeRequest struct {
 	ConversationKey ConversationKey      `json:"conversation_key"`
 	BoundaryCursor  string               `json:"boundary_cursor"`
@@ -117,6 +121,7 @@ type CreateEpisodeResult struct {
 type SyncRebasesRequest struct {
 	RepositoryRoot  string           `json:"repository_root"`
 	ConversationKey *ConversationKey `json:"conversation_key,omitempty"`
+	CommitSHAs      []string         `json:"commit_shas,omitempty"`
 }
 
 type SyncRebasesResult struct {

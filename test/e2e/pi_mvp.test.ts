@@ -126,7 +126,11 @@ class FakePiRuntime {
     readonly sessionFile: string,
     client: RPCClient,
     readonly models: DeterministicModels,
+    restoredEntries: any[] = [],
   ) {
+    this.entries = restoredEntries.map((entry) => structuredClone(entry));
+    this.leaf = this.entries.at(-1)?.id ?? null;
+    this.nextEntry = this.entries.length + 1;
     const api = {
       on: (event: string, handler: EventHandler) => {
         const list = this.handlers.get(event) ?? [];
@@ -556,6 +560,69 @@ describe("Pi adapter v0.2 with real Madeleine Go binary", () => {
       const tr = await client.getTranscript(pendingOrCtx[0]!.episodes[0]!.episode_id, { query: "Abandoned" });
       expect(tr.entries).toHaveLength(0);
       await runtime.shutdown();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("rehydrates persisted boundaries on resumed sessions so rebases and follow-up commits never duplicate prior Episodes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "madeleine-e2e-resume-"));
+    try {
+      const home = join(root, "home");
+      const repo = await initGitRepo(join(root, "repo"));
+      const client = new RPCClient({ env: { MADELEINE_BIN: compiledBinary, MADELEINE_HOME: home } });
+
+      await runGit(repo, "checkout", "-b", "feat/resume");
+      const sessionFile = join(root, "resume.jsonl");
+      const first = new FakePiRuntime(repo, "session-resume", sessionFile, client, new DeterministicModels());
+      await first.start();
+      await first.beforeTurn();
+      await first.write("src/a.ts", "export const a = 1;\n", "First episode rationale for a.ts");
+      await runGit(repo, "add", "src/a.ts");
+      await runGit(repo, "commit", "-m", "feat: add a");
+      await first.bash("git commit");
+      await first.settle();
+      await first.lifecycle.waitForSummaryIdle();
+      await first.shutdown();
+
+      // Advance origin/main before resuming the Pi session.
+      await runGit(repo, "checkout", "main");
+      await writeFile(join(repo, "main.txt"), "advance\n");
+      await runGit(repo, "add", "main.txt");
+      await runGit(repo, "commit", "-m", "chore: advance main");
+      const mainHead = (await runGit(repo, "rev-parse", "HEAD")).trim();
+      await runGit(repo, "update-ref", "refs/remotes/origin/main", mainHead);
+      await runGit(repo, "checkout", "feat/resume");
+
+      // Resume the SAME session (reloading prior entries) and rebase onto origin/main with zero new edits.
+      const resumed = new FakePiRuntime(repo, "session-resume", sessionFile, client, new DeterministicModels(), first.entries);
+      await resumed.start("resume");
+      await resumed.beforeTurn();
+      await runGit(repo, "rebase", "origin/main");
+      await resumed.bash("git rebase origin/main");
+      await resumed.settle();
+
+      // Zero duplicate rebase Episodes should have been created!
+      const statusAfterRebase = await client.status();
+      expect(statusAfterRebase.published_episodes + statusAfterRebase.pending_episodes).toBe(1);
+
+      // Follow-up edit + commit on b.ts must NOT re-ingest a.ts or First episode rationale!
+      await resumed.beforeTurn();
+      await resumed.write("src/b.ts", "export const b = 2;\n", "Second episode rationale for b.ts");
+      await runGit(repo, "add", "src/b.ts");
+      await runGit(repo, "commit", "-m", "feat: add b");
+      await resumed.bash("git commit");
+      await resumed.settle();
+      await resumed.lifecycle.waitForSummaryIdle();
+
+      const ctxBoth = await client.contextForPaths({ repository_root: repo, paths: ["src/a.ts", "src/b.ts"] });
+      expect(ctxBoth[0]?.episodes).toHaveLength(1);
+      expect(ctxBoth[1]?.episodes).toHaveLength(1);
+      expect(ctxBoth[0]?.episodes[0]?.episode_id).not.toBe(ctxBoth[1]?.episodes[0]?.episode_id);
+
+      const epBDetail = await client.getEpisode(ctxBoth[1]!.episodes[0]!.episode_id);
+      expect(epBDetail.files.map((f) => f.path)).toEqual(["src/b.ts"]);
+      await resumed.shutdown();
     } finally {
       await rm(root, { recursive: true, force: true });
     }

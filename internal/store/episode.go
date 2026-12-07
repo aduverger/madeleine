@@ -109,11 +109,41 @@ func (tx *Tx) InsertEpisodeCommits(ctx context.Context, commits []EpisodeCommitR
 	return nil
 }
 
-func (tx *Tx) FindUncommittedEpisodeIDsForPaths(
+type UncommittedEpisodeRecord struct {
+	ID        string
+	StartedAt time.Time
+}
+
+func (db *DB) ListConversationBoundaries(ctx context.Context, harness, externalID string) ([]string, error) {
+	rows, err := db.db.QueryContext(ctx, `
+		SELECT e.boundary_cursor
+		FROM episodes e
+		JOIN conversations c ON c.id = e.conversation_id
+		WHERE c.harness = ? AND c.external_id = ?
+		ORDER BY e.created_at ASC, e.id ASC`,
+		harness, externalID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var cursors []string
+	for rows.Next() {
+		var cursor string
+		if err := rows.Scan(&cursor); err != nil {
+			return nil, err
+		}
+		cursors = append(cursors, cursor)
+	}
+	return cursors, rows.Err()
+}
+
+func (tx *Tx) FindUncommittedEpisodesForPaths(
 	ctx context.Context,
 	conversationID, repositoryID string,
 	paths []string,
-) ([]string, error) {
+) ([]UncommittedEpisodeRecord, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
@@ -124,7 +154,7 @@ func (tx *Tx) FindUncommittedEpisodeIDsForPaths(
 	}
 	//nolint:gosec // placeholders are static question marks
 	query := `
-		SELECT DISTINCT f.episode_id
+		SELECT DISTINCT f.episode_id, e.started_at
 		FROM episode_files f
 		JOIN episodes e ON e.id = f.episode_id
 		WHERE e.conversation_id = ?
@@ -142,15 +172,23 @@ func (tx *Tx) FindUncommittedEpisodeIDsForPaths(
 	}
 	defer rows.Close()
 
-	var episodeIDs []string
+	var episodes []UncommittedEpisodeRecord
 	for rows.Next() {
-		var episodeID string
-		if err := rows.Scan(&episodeID); err != nil {
+		var (
+			rec       UncommittedEpisodeRecord
+			startedAt string
+		)
+		if err := rows.Scan(&rec.ID, &startedAt); err != nil {
 			return nil, err
 		}
-		episodeIDs = append(episodeIDs, episodeID)
+		var parseErr error
+		rec.StartedAt, parseErr = parseTimestamp(startedAt)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		episodes = append(episodes, rec)
 	}
-	return episodeIDs, rows.Err()
+	return episodes, rows.Err()
 }
 
 const listUnlandedCommitsForRepoQuery = `

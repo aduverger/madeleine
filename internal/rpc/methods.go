@@ -17,6 +17,7 @@ type resolveRepositoryParams struct {
 var methodHandlers = map[string]methodHandler{
 	"repository.resolve":           resolveRepository,
 	"conversation.bump_compaction": bumpCompactionEpoch,
+	"conversation.boundaries":      listConversationBoundaries,
 	"episode.create":               createEpisode,
 	"episode.sync_rebases":         syncRebases,
 	"episode.list_pending":         listPendingEpisodes,
@@ -42,6 +43,14 @@ func bumpCompactionEpoch(ctx context.Context, service *madeleine.Service, params
 		return nil, err
 	}
 	return service.BumpCompactionEpoch(ctx, request)
+}
+
+func listConversationBoundaries(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
+	var request madeleine.ConversationBoundariesRequest
+	if err := decodeParams(params, &request); err != nil {
+		return nil, err
+	}
+	return service.ListConversationBoundaries(ctx, request)
 }
 
 func createEpisode(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {

@@ -35,6 +35,9 @@ describe("MadeleineLifecycle", () => {
             updated_at: "2026-01-01T00:00:00Z",
           };
         },
+        async listConversationBoundaries() {
+          return [];
+        },
         async createEpisode() {
           throw new Error("unused");
         },
@@ -182,6 +185,9 @@ describe("MadeleineLifecycle", () => {
             created_at: "2026-01-01T00:00:00Z",
             updated_at: "2026-01-01T00:00:00Z",
           };
+        },
+        async listConversationBoundaries() {
+          return [];
         },
         async createEpisode(req) {
           createdRequests.push(req);

@@ -51,6 +51,9 @@ describe("registerMadeleine (v0.2)", () => {
           updated_at: "2026-01-01T00:00:00Z",
         };
       },
+      async listConversationBoundaries() {
+        return [];
+      },
       async createEpisode() {
         throw new Error("unused");
       },
