@@ -56,12 +56,9 @@ func TestExtractSliceSanitizesAGYTranscript(t *testing.T) {
 		t.Fatalf("entry[3] = %+v, want write /repo/retry_test.go", slice.Entries[3])
 	}
 
-	checkpoints, maxStep, err := FindCheckpointsAfter(transcriptPath, -1)
+	checkpoints, err := FindCheckpointsAfter(transcriptPath, -1)
 	if err != nil {
 		t.Fatalf("FindCheckpointsAfter failed: %v", err)
-	}
-	if maxStep != 9 {
-		t.Fatalf("maxStep = %d, want 9", maxStep)
 	}
 	if len(checkpoints) != 1 || checkpoints[0] != 7 {
 		t.Fatalf("checkpoints = %v, want [7]", checkpoints)

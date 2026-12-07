@@ -185,10 +185,7 @@ func renderSummaryEvidence(episode madeleine.Episode, entries []madeleine.Transc
 		lines := make([]string, 0, len(episode.Commits)+1)
 		lines = append(lines, "[Observed commits]")
 		for _, c := range episode.Commits {
-			sha := c.CurrentSHA
-			if len(sha) > 12 {
-				sha = sha[:12]
-			}
+			sha := shortSHA(c.CurrentSHA)
 			if c.Subject != "" {
 				lines = append(lines, fmt.Sprintf("- %s %s", sha, c.Subject))
 			} else {
@@ -230,14 +227,17 @@ func formatSummaryEntry(entry madeleine.TranscriptEntry) string {
 		}
 		return strings.Join(lines, "\n")
 	case madeleine.TranscriptEntryCommit:
-		sha := entry.CommitSHA
-		if len(sha) > 12 {
-			sha = sha[:12]
-		}
-		return strings.TrimSpace(fmt.Sprintf("[Commit %s]\n%s", sha, entry.Text))
+		return strings.TrimSpace(fmt.Sprintf("[Commit %s]\n%s", shortSHA(entry.CommitSHA), entry.Text))
 	default:
 		return ""
 	}
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
 }
 
 func boundSummaryEvidence(evidence string, maxBytes int) string {

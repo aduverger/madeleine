@@ -177,8 +177,6 @@ func handlePostToolUse(
 		return
 	}
 
-	syncCompactions(ctx, payload, home, state, spawn)
-
 	toolName := payload.ToolCall.Name
 	switch {
 	case isReadTool(toolName):
@@ -196,8 +194,7 @@ func handlePostToolUse(
 		if _, isMutation := mutationOperation(toolName); !isMutation {
 			return
 		}
-		rawPath := extractToolArgString(payload.ToolCall.Args, "Path", "TargetFile", "AbsolutePath", "path")
-		absPath := resolveToolTargetPath(rawPath, payload.CWD)
+		absPath := resolveToolTargetPath(extractPathArg(payload.ToolCall.Args), payload.CWD)
 		root := findWorktreeRoot(absPath)
 		if root == "" {
 			return
@@ -215,8 +212,7 @@ func handleReadToolUse(
 	state *ConversationState,
 	spawn func(args ...string),
 ) {
-	rawPath := extractToolArgString(payload.ToolCall.Args, "Path", "AbsolutePath", "TargetFile", "path")
-	absPath := resolveToolTargetPath(rawPath, payload.CWD)
+	absPath := resolveToolTargetPath(extractPathArg(payload.ToolCall.Args), payload.CWD)
 	if absPath == "" {
 		return
 	}
@@ -240,7 +236,6 @@ func handleReadToolUse(
 		ExternalID: payload.ConversationID,
 	}
 	contexts, err := service.ContextForPaths(ctx, madeleine.ContextRequest{
-		RepositoryID:    madeleine.RepositoryID(state.RepoIDByWorktree[root]),
 		RepositoryRoot:  root,
 		Paths:           []string{absPath},
 		ConversationKey: &convKey,
@@ -437,7 +432,7 @@ type observedCommit struct {
 }
 
 func hydrateResumedState(ctx context.Context, payload HookPayload, home string, state *ConversationState) {
-	if checkpoints, _, err := FindCheckpointsAfter(payload.TranscriptPath, -1); err == nil && len(checkpoints) > 0 {
+	if checkpoints, err := FindCheckpointsAfter(payload.TranscriptPath, -1); err == nil && len(checkpoints) > 0 {
 		state.LastCheckpointStep = checkpoints[len(checkpoints)-1]
 	}
 
@@ -473,8 +468,12 @@ func syncCompactions(
 	if strings.TrimSpace(payload.TranscriptPath) == "" {
 		return
 	}
-	checkpoints, _, err := FindCheckpointsAfter(payload.TranscriptPath, state.LastCheckpointStep)
-	if err != nil || len(checkpoints) == 0 {
+	steps, err := readTranscriptSteps(payload.TranscriptPath)
+	if err != nil {
+		return
+	}
+	checkpoints := checkpointsAfterSteps(steps, state.LastCheckpointStep)
+	if len(checkpoints) == 0 {
 		return
 	}
 
@@ -492,8 +491,8 @@ func syncCompactions(
 	createdAny := false
 	for _, cpStep := range checkpoints {
 		if cpStep > state.LastStepIndex+1 {
-			slice, sliceErr := ExtractSlice(payload.TranscriptPath, state.LastStepIndex, cpStep-1)
-			if sliceErr == nil && len(slice.Entries) > 0 && len(slice.MutatedPaths) > 0 {
+			slice := extractSliceFromSteps(steps, state.LastStepIndex, cpStep-1)
+			if len(slice.Entries) > 0 && len(slice.MutatedPaths) > 0 {
 				files := buildEpisodeFiles(slice.MutatedPaths, payload.CWD, nil, state.TurnHeadByWorktree)
 				if len(files) > 0 {
 					now := time.Now().UTC()

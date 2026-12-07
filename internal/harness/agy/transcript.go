@@ -16,9 +16,7 @@ import (
 
 type rawStep struct {
 	StepIndex int           `json:"step_index"`
-	Source    string        `json:"source"`
 	Type      string        `json:"type"`
-	Status    string        `json:"status"`
 	CreatedAt string        `json:"created_at"`
 	Content   string        `json:"content"`
 	ToolCalls []rawToolCall `json:"tool_calls"`
@@ -50,6 +48,10 @@ func ExtractSlice(transcriptPath string, afterStepIndex, upToStepIndex int) (Tra
 		return TranscriptSlice{}, err
 	}
 
+	return extractSliceFromSteps(steps, afterStepIndex, upToStepIndex), nil
+}
+
+func extractSliceFromSteps(steps []rawStep, afterStepIndex, upToStepIndex int) TranscriptSlice {
 	slice := TranscriptSlice{LastStepIndex: afterStepIndex}
 	seenPaths := make(map[string]bool)
 
@@ -97,8 +99,7 @@ func ExtractSlice(transcriptPath string, afterStepIndex, upToStepIndex int) (Tra
 				if !ok {
 					continue
 				}
-				targetPath := extractToolArgString(tc.Args, "Path", "TargetFile", "AbsolutePath", "path")
-				targetPath = cleanVisibleText(targetPath)
+				targetPath := cleanVisibleText(extractPathArg(tc.Args))
 				if targetPath == "" {
 					continue
 				}
@@ -118,34 +119,34 @@ func ExtractSlice(transcriptPath string, afterStepIndex, upToStepIndex int) (Tra
 		}
 	}
 
-	return slice, nil
+	return slice
 }
 
-func FindCheckpointsAfter(transcriptPath string, afterStepIndex int) ([]int, int, error) {
+func FindCheckpointsAfter(transcriptPath string, afterStepIndex int) ([]int, error) {
 	if strings.TrimSpace(transcriptPath) == "" {
-		return nil, afterStepIndex, nil
+		return nil, nil
 	}
 
 	steps, err := readTranscriptSteps(transcriptPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, afterStepIndex, nil
+			return nil, nil
 		}
-		return nil, afterStepIndex, err
+		return nil, err
 	}
 
-	maxStep := afterStepIndex
+	return checkpointsAfterSteps(steps, afterStepIndex), nil
+}
+
+func checkpointsAfterSteps(steps []rawStep, afterStepIndex int) []int {
 	var checkpoints []int
 	for _, step := range steps {
-		if step.StepIndex > maxStep {
-			maxStep = step.StepIndex
-		}
 		if step.Type == "CHECKPOINT" && step.StepIndex > afterStepIndex {
 			checkpoints = append(checkpoints, step.StepIndex)
 		}
 	}
 	sort.Ints(checkpoints)
-	return checkpoints, maxStep, nil
+	return checkpoints
 }
 
 func readTranscriptSteps(path string) ([]rawStep, error) {
@@ -235,6 +236,10 @@ func mutationOperation(toolName string) (string, bool) {
 
 func isReadTool(toolName string) bool {
 	return toolName == "read_file" || toolName == "view_file"
+}
+
+func extractPathArg(args map[string]json.RawMessage) string {
+	return extractToolArgString(args, "Path", "AbsolutePath", "TargetFile", "path")
 }
 
 func extractToolArgString(args map[string]json.RawMessage, keys ...string) string {

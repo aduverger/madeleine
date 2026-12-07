@@ -28,7 +28,6 @@ type ConversationState struct {
 	TurnHeadByWorktree  map[string]string  `json:"turn_head_by_worktree,omitempty"`
 	TurnTouchedRepos    []string           `json:"turn_touched_repos,omitempty"`
 	KnownWorktrees      []string           `json:"known_worktrees,omitempty"`
-	RepoIDByWorktree    map[string]string  `json:"repo_id_by_worktree,omitempty"`
 	ReconciledWorktrees map[string]bool    `json:"reconciled_worktrees,omitempty"`
 	PendingInjections   []PendingInjection `json:"pending_injections,omitempty"`
 	InjectedEpisodeIDs  map[string]bool    `json:"injected_episode_ids,omitempty"`
@@ -40,7 +39,6 @@ func newConversationState(conversationID string) ConversationState {
 		LastStepIndex:       -1,
 		LastCheckpointStep:  -1,
 		TurnHeadByWorktree:  make(map[string]string),
-		RepoIDByWorktree:    make(map[string]string),
 		ReconciledWorktrees: make(map[string]bool),
 		InjectedEpisodeIDs:  make(map[string]bool),
 	}
@@ -49,9 +47,6 @@ func newConversationState(conversationID string) ConversationState {
 func (s *ConversationState) ensureMaps() {
 	if s.TurnHeadByWorktree == nil {
 		s.TurnHeadByWorktree = make(map[string]string)
-	}
-	if s.RepoIDByWorktree == nil {
-		s.RepoIDByWorktree = make(map[string]string)
 	}
 	if s.ReconciledWorktrees == nil {
 		s.ReconciledWorktrees = make(map[string]bool)
