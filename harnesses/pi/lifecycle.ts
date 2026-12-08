@@ -9,6 +9,7 @@ import {
   type SessionCompactEvent,
   type SessionStartEvent,
   type ToolResultEvent,
+  type ToolResultEventResult,
   type UserBashEvent,
 } from "@earendil-works/pi-coding-agent";
 
@@ -41,11 +42,6 @@ export interface LifecycleClient extends SummaryClient, WorkspaceClient {
   ): Promise<SyncRebasesResult>;
   contextForPaths(request: ContextRequest, signal?: AbortSignal): Promise<FileContext[]>;
 }
-
-type NestedAwareToolResultEvent = ToolResultEvent & {
-  parentToolCallId?: string;
-  structuredContent?: unknown;
-};
 
 export class MadeleineLifecycle {
   private externalID = "";
@@ -144,16 +140,12 @@ export class MadeleineLifecycle {
   }
 
   private async onToolResult(
-    rawEvent: ToolResultEvent,
+    event: ToolResultEvent,
     ctx: ExtensionContext,
-  ): Promise<{ content: ToolResultEvent["content"] } | undefined> {
+  ): Promise<ToolResultEventResult | undefined> {
     if (!this.isEnabled() || !this.externalID) return;
 
-    const event = rawEvent as NestedAwareToolResultEvent;
-    const parentToolCallId =
-      typeof event.parentToolCallId === "string" && event.parentToolCallId.length > 0
-        ? event.parentToolCallId
-        : undefined;
+    const parentToolCallId = event.parentToolCallId || undefined;
 
     if (!event.isError && isReadToolResult(event)) {
       return this.handleReadResult(event, parentToolCallId, ctx);
@@ -255,10 +247,10 @@ export class MadeleineLifecycle {
   }
 
   private async handleReadResult(
-    event: NestedAwareToolResultEvent,
+    event: ToolResultEvent,
     parentToolCallId: string | undefined,
     ctx: ExtensionContext,
-  ): Promise<{ content: ToolResultEvent["content"] } | undefined> {
+  ): Promise<ToolResultEventResult | undefined> {
     const inputPath = event.input.path;
     if (typeof inputPath !== "string" || inputPath.length === 0) return;
 
@@ -321,9 +313,9 @@ export class MadeleineLifecycle {
   }
 
   private flushOrPropagatePendingContexts(
-    event: NestedAwareToolResultEvent,
+    event: ToolResultEvent,
     parentToolCallId: string | undefined,
-  ): { content: ToolResultEvent["content"] } | undefined {
+  ): ToolResultEventResult | undefined {
     const queued = this.pendingNestedContexts.get(event.toolCallId);
     if (!queued || queued.length === 0) return undefined;
     this.pendingNestedContexts.delete(event.toolCallId);
@@ -458,17 +450,11 @@ export class MadeleineLifecycle {
   }
 }
 
-function appendContextBlock(
-  event: NestedAwareToolResultEvent,
-  block: string,
-): { content: ToolResultEvent["content"] } {
-  const modification: { content: ToolResultEvent["content"]; structuredContent?: unknown } = {
+function appendContextBlock(event: ToolResultEvent, block: string): ToolResultEventResult {
+  return {
     content: [...event.content, { type: "text", text: block }],
+    ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
   };
-  if (event.structuredContent !== undefined) {
-    modification.structuredContent = event.structuredContent;
-  }
-  return modification;
 }
 
 function seedPersistedEntryIDs(

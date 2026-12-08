@@ -1,3 +1,4 @@
+import type { NestedToolCallRecord } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
 import type { Episode } from "./rpc.ts";
@@ -44,14 +45,6 @@ export interface ExtractedBranchSlice {
 interface MutationCall {
   operation: "edit" | "write";
   path: string;
-}
-
-interface NestedCallRecord {
-  id?: unknown;
-  name?: unknown;
-  arguments?: unknown;
-  status?: unknown;
-  error?: unknown;
 }
 
 export function extractBranchSlice(
@@ -197,7 +190,7 @@ function projectEntry(
           : undefined;
         results.push({ kind: "mutation", ...call, status, ...(error ? { error } : {}) });
       }
-      for (const nested of readNestedCalls(message)) {
+      for (const nested of message.nestedCalls?.calls ?? []) {
         const mutation = projectNestedMutation(nested, nestedMutationPathsByCallID);
         if (mutation) results.push(mutation);
       }
@@ -208,34 +201,19 @@ function projectEntry(
   }
 }
 
-function readNestedCalls(message: unknown): NestedCallRecord[] {
-  if (typeof message !== "object" || message === null) return [];
-  const nestedCalls = (message as { nestedCalls?: unknown }).nestedCalls;
-  if (typeof nestedCalls !== "object" || nestedCalls === null) return [];
-  const calls = (nestedCalls as { calls?: unknown }).calls;
-  if (!Array.isArray(calls)) return [];
-  return calls.filter(
-    (call): call is NestedCallRecord => typeof call === "object" && call !== null,
-  );
-}
-
 function projectNestedMutation(
-  record: NestedCallRecord,
+  record: NestedToolCallRecord,
   nestedMutationPathsByCallID?: ReadonlyMap<string, string>,
 ): TranscriptEntry | undefined {
   if (record.name !== "edit" && record.name !== "write") return undefined;
   if (record.status !== "ok" && record.status !== "error") return undefined;
 
-  const fallbackPath = typeof record.id === "string"
-    ? nestedMutationPathsByCallID?.get(record.id)
-    : undefined;
+  const fallbackPath = nestedMutationPathsByCallID?.get(record.id);
   const path = mutationPath(record.arguments) || (fallbackPath ? cleanText(fallbackPath) : "");
   if (!path) return undefined;
 
   const status = record.status === "error" ? "failure" : "success";
-  const rawError = record.status === "error" && typeof record.error === "string"
-    ? cleanText(record.error)
-    : "";
+  const rawError = record.status === "error" && record.error ? cleanText(record.error) : "";
   const error = rawError ? truncateCharacters(rawError, maxMutationErrorCharacters) : undefined;
   return {
     kind: "mutation",
