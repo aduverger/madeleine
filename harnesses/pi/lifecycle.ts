@@ -170,12 +170,10 @@ export class MadeleineLifecycle {
           }
         }
       }
-      return this.flushOrPropagatePendingContexts(event, parentToolCallId);
-    }
-
-    if (isBashToolResult(event)) {
+    } else if (isBashToolResult(event)) {
       this.workspace.markAllKnownTouched(ctx.cwd);
     }
+
     return this.flushOrPropagatePendingContexts(event, parentToolCallId);
   }
 
