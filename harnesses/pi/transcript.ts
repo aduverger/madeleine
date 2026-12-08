@@ -1,3 +1,4 @@
+import type { NestedToolCallRecord } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
 import type { Episode } from "./rpc.ts";
@@ -50,6 +51,7 @@ export function extractBranchSlice(
   allEntries: SessionEntry[],
   previousBoundaryCursors: ReadonlySet<string>,
   endEntryID: string | null,
+  nestedMutationPathsByCallID?: ReadonlyMap<string, string>,
 ): ExtractedBranchSlice | undefined {
   if (!endEntryID) return undefined;
 
@@ -79,7 +81,7 @@ export function extractBranchSlice(
   const mutatedPathsSet = new Set<string>();
 
   for (const entry of slice) {
-    const items = projectEntry(entry, calls);
+    const items = projectEntry(entry, calls, nestedMutationPathsByCallID);
     for (const item of items) {
       projected.push(item);
       if (item.kind === "mutation" && item.status === "success") {
@@ -152,7 +154,11 @@ export function stripMadeleineContext(text: string): string {
   }
 }
 
-function projectEntry(entry: SessionEntry, calls: Map<string, MutationCall>): TranscriptEntry[] {
+function projectEntry(
+  entry: SessionEntry,
+  calls: Map<string, MutationCall>,
+  nestedMutationPathsByCallID?: ReadonlyMap<string, string>,
+): TranscriptEntry[] {
   if (entry.type === "branch_summary") {
     const text = cleanText(entry.summary);
     return text ? [{ kind: "branch_summary", text }] : [];
@@ -175,17 +181,47 @@ function projectEntry(entry: SessionEntry, calls: Map<string, MutationCall>): Tr
       return text ? [{ kind: "assistant", text }] : [];
     }
     case "toolResult": {
+      const results: TranscriptEntry[] = [];
       const call = calls.get(message.toolCallId);
-      if (!call || message.toolName !== call.operation) return [];
-      const status = message.isError ? "failure" : "success";
-      const error = message.isError
-        ? truncateCharacters(contentText(message.content), maxMutationErrorCharacters)
-        : undefined;
-      return [{ kind: "mutation", ...call, status, ...(error ? { error } : {}) }];
+      if (call && message.toolName === call.operation) {
+        const status = message.isError ? "failure" : "success";
+        const error = message.isError
+          ? truncateCharacters(contentText(message.content), maxMutationErrorCharacters)
+          : undefined;
+        results.push({ kind: "mutation", ...call, status, ...(error ? { error } : {}) });
+      }
+      for (const nested of message.nestedCalls?.calls ?? []) {
+        const mutation = projectNestedMutation(nested, nestedMutationPathsByCallID);
+        if (mutation) results.push(mutation);
+      }
+      return results;
     }
     default:
       return [];
   }
+}
+
+function projectNestedMutation(
+  record: NestedToolCallRecord,
+  nestedMutationPathsByCallID?: ReadonlyMap<string, string>,
+): TranscriptEntry | undefined {
+  if (record.name !== "edit" && record.name !== "write") return undefined;
+  if (record.status !== "ok" && record.status !== "error") return undefined;
+
+  const fallbackPath = nestedMutationPathsByCallID?.get(record.id);
+  const path = mutationPath(record.arguments) || (fallbackPath ? cleanText(fallbackPath) : "");
+  if (!path) return undefined;
+
+  const status = record.status === "error" ? "failure" : "success";
+  const rawError = record.status === "error" && record.error ? cleanText(record.error) : "";
+  const error = rawError ? truncateCharacters(rawError, maxMutationErrorCharacters) : undefined;
+  return {
+    kind: "mutation",
+    operation: record.name,
+    path,
+    status,
+    ...(error ? { error } : {}),
+  };
 }
 
 function formatEntry(entry: TranscriptEntry): string {

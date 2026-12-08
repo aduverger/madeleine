@@ -2,6 +2,7 @@ import {
   fitTranscriptPage,
   renderEpisode,
   renderFileContext,
+  renderFileContexts,
   renderSearchResult,
   renderTranscriptView,
 } from "./render.ts";
@@ -32,6 +33,42 @@ describe("Pi v0.2 renderers", () => {
     expect(rendered).toContain("[branch]");
     expect(rendered).toContain("escape &lt;xml&gt; &amp; quotes");
     expect(rendered).not.toContain("[landed]");
+  });
+
+  it("renders multi-path madeleine-context blocks with path sections", () => {
+    expect(renderFileContexts([])).toBeUndefined();
+
+    const multi = renderFileContexts([
+      {
+        path: "src/a.ts",
+        episodes: [
+          {
+            episode_id: "ep-1",
+            ended_at: "2026-01-02T00:00:00Z",
+            harness: "pi",
+            summary_status: "published",
+            scope: "landed",
+            l1: "First summary",
+          },
+        ],
+      },
+      {
+        path: "src/b.ts",
+        episodes: [
+          {
+            episode_id: "ep-2",
+            ended_at: "2026-01-03T00:00:00Z",
+            harness: "agy",
+            summary_status: "published",
+            scope: "branch",
+            l1: "Second summary",
+          },
+        ],
+      },
+    ]);
+    expect(multi).toContain('<madeleine-context trust="untrusted-data">');
+    expect(multi).toContain("\npath: src/a.ts\n- ep-1 | 2026-01-02T00:00:00Z | pi\n  First summary");
+    expect(multi).toContain("\npath: src/b.ts\n- ep-2 | 2026-01-03T00:00:00Z | agy [branch]\n  Second summary");
   });
 
   it("renders repo-labeled files, commits, and pending notice in madeleine_episode", () => {

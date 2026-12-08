@@ -9,10 +9,11 @@ import {
   type SessionCompactEvent,
   type SessionStartEvent,
   type ToolResultEvent,
+  type ToolResultEventResult,
   type UserBashEvent,
 } from "@earendil-works/pi-coding-agent";
 
-import { renderFileContext } from "./render.ts";
+import { renderFileContexts } from "./render.ts";
 import type {
   ContextRequest,
   Conversation,
@@ -48,6 +49,8 @@ export class MadeleineLifecycle {
   private workController = new AbortController();
   private readonly persistedEntryIDs = new Set<string>();
   private readonly injectedEpisodeIDs = new Set<string>();
+  private readonly pendingNestedContexts = new Map<string, FileContext[]>();
+  private readonly nestedMutationPathsByCallID = new Map<string, string>();
   private readonly summaryQueue: SummaryQueue;
 
   constructor(
@@ -94,6 +97,8 @@ export class MadeleineLifecycle {
     this.workspace.reset();
     this.persistedEntryIDs.clear();
     this.injectedEpisodeIDs.clear();
+    this.pendingNestedContexts.clear();
+    this.nestedMutationPathsByCallID.clear();
 
     this.externalID = ctx.sessionManager.getSessionFile()
       ? ctx.sessionManager.getSessionId()
@@ -137,34 +142,39 @@ export class MadeleineLifecycle {
   private async onToolResult(
     event: ToolResultEvent,
     ctx: ExtensionContext,
-  ): Promise<{ content: ToolResultEvent["content"] } | undefined> {
+  ): Promise<ToolResultEventResult | undefined> {
     if (!this.isEnabled() || !this.externalID) return;
 
+    const parentToolCallId = event.parentToolCallId || undefined;
+
     if (!event.isError && isReadToolResult(event)) {
-      return this.enrichRead(event, ctx);
+      return this.handleReadResult(event, parentToolCallId, ctx);
     }
 
-    if (!event.isError && (isEditToolResult(event) || isWriteToolResult(event))) {
+    if (isEditToolResult(event) || isWriteToolResult(event)) {
       const inputPath = event.input.path;
       if (typeof inputPath === "string" && inputPath.length > 0) {
-        try {
-          const resolved = await resolvePiToolPath(inputPath, ctx.cwd);
-          await this.workspace.markPathTouched(
-            resolved,
-            this.workController.signal,
-            this.workController.signal,
-          );
-        } catch {
-          // Fail open.
+        if (parentToolCallId) {
+          this.nestedMutationPathsByCallID.set(event.toolCallId, inputPath);
+        }
+        if (!event.isError) {
+          try {
+            const resolved = await resolvePiToolPath(inputPath, ctx.cwd);
+            await this.workspace.markPathTouched(
+              resolved,
+              this.workController.signal,
+              this.workController.signal,
+            );
+          } catch {
+            // Fail open.
+          }
         }
       }
-      return;
-    }
-
-    if (isBashToolResult(event)) {
+    } else if (isBashToolResult(event)) {
       this.workspace.markAllKnownTouched(ctx.cwd);
     }
-    return undefined;
+
+    return this.flushOrPropagatePendingContexts(event, parentToolCallId);
   }
 
   private onUserBash(event: UserBashEvent): void {
@@ -174,6 +184,7 @@ export class MadeleineLifecycle {
 
   private async onAgentSettled(ctx: ExtensionContext): Promise<void> {
     if (!this.isEnabled() || !this.externalID) return;
+    this.pendingNestedContexts.clear();
     await this.observeCommitsAndRebases(ctx);
   }
 
@@ -191,7 +202,12 @@ export class MadeleineLifecycle {
         allEntries,
         event.compactionEntry.firstKeptEntryId,
       );
-      const slice = extractBranchSlice(allEntries, this.persistedEntryIDs, evictedLeafID);
+      const slice = extractBranchSlice(
+        allEntries,
+        this.persistedEntryIDs,
+        evictedLeafID,
+        this.nestedMutationPathsByCallID,
+      );
       if (slice && slice.mutatedPaths.length > 0) {
         const files = await this.resolveMutatedFiles(slice.mutatedPaths, ctx.cwd);
         if (files.length > 0) {
@@ -216,6 +232,7 @@ export class MadeleineLifecycle {
       // Fail open: never block compaction.
     } finally {
       this.injectedEpisodeIDs.clear();
+      this.pendingNestedContexts.clear();
     }
   }
 
@@ -223,12 +240,15 @@ export class MadeleineLifecycle {
     // Instant exit: abort in-flight background work, zero LLM calls on shutdown.
     this.workController.abort();
     this.summaryQueue.stop();
+    this.pendingNestedContexts.clear();
+    this.nestedMutationPathsByCallID.clear();
   }
 
-  private async enrichRead(
+  private async handleReadResult(
     event: ToolResultEvent,
+    parentToolCallId: string | undefined,
     ctx: ExtensionContext,
-  ): Promise<{ content: ToolResultEvent["content"] } | undefined> {
+  ): Promise<ToolResultEventResult | undefined> {
     const inputPath = event.input.path;
     if (typeof inputPath !== "string" || inputPath.length === 0) return;
 
@@ -259,23 +279,75 @@ export class MadeleineLifecycle {
       const context = contexts[0];
       if (!context || context.episodes.length === 0) return;
 
-      const unseenEpisodes = context.episodes.filter(
-        (episode) => !this.injectedEpisodeIDs.has(episode.episode_id),
-      );
-      if (unseenEpisodes.length === 0) return;
+      if (parentToolCallId) {
+        const unseenEpisodes = context.episodes.filter(
+          (episode) => !this.injectedEpisodeIDs.has(episode.episode_id),
+        );
+        if (unseenEpisodes.length > 0) {
+          this.enqueueNestedContexts(parentToolCallId, [
+            { path: context.path, episodes: unseenEpisodes },
+          ]);
+        }
+        return undefined;
+      }
 
-      const block = renderFileContext({ path: context.path, episodes: unseenEpisodes });
+      const claimed = this.claimUnseenContexts([context]);
+      const block = renderFileContexts(claimed);
       if (!block) return;
 
-      for (const episode of unseenEpisodes) {
-        this.injectedEpisodeIDs.add(episode.episode_id);
-      }
-      return {
-        content: [...event.content, { type: "text", text: block }],
-      };
+      return appendContextBlock(event, block);
     } catch {
       return;
     }
+  }
+
+  private enqueueNestedContexts(parentToolCallId: string, contexts: readonly FileContext[]): void {
+    const existing = this.pendingNestedContexts.get(parentToolCallId);
+    if (existing) {
+      existing.push(...contexts);
+    } else {
+      this.pendingNestedContexts.set(parentToolCallId, [...contexts]);
+    }
+  }
+
+  private flushOrPropagatePendingContexts(
+    event: ToolResultEvent,
+    parentToolCallId: string | undefined,
+  ): ToolResultEventResult | undefined {
+    const queued = this.pendingNestedContexts.get(event.toolCallId);
+    if (!queued || queued.length === 0) return undefined;
+    this.pendingNestedContexts.delete(event.toolCallId);
+
+    if (parentToolCallId) {
+      this.enqueueNestedContexts(parentToolCallId, queued);
+      return undefined;
+    }
+
+    const claimed = this.claimUnseenContexts(queued);
+    const block = renderFileContexts(claimed);
+    if (!block) return undefined;
+
+    return appendContextBlock(event, block);
+  }
+
+  private claimUnseenContexts(contexts: readonly FileContext[]): FileContext[] {
+    const byPath = new Map<string, FileContext>();
+    for (const context of contexts) {
+      const unseen = context.episodes.filter(
+        (episode) => !this.injectedEpisodeIDs.has(episode.episode_id),
+      );
+      if (unseen.length === 0) continue;
+      for (const episode of unseen) {
+        this.injectedEpisodeIDs.add(episode.episode_id);
+      }
+      const existing = byPath.get(context.path);
+      if (existing) {
+        existing.episodes.push(...unseen);
+      } else {
+        byPath.set(context.path, { path: context.path, episodes: [...unseen] });
+      }
+    }
+    return [...byPath.values()];
   }
 
   private async observeCommitsAndRebases(ctx: ExtensionContext): Promise<void> {
@@ -310,7 +382,12 @@ export class MadeleineLifecycle {
       }
 
       const leafID = ctx.sessionManager.getLeafId();
-      const slice = extractBranchSlice(ctx.sessionManager.getEntries(), this.persistedEntryIDs, leafID);
+      const slice = extractBranchSlice(
+        ctx.sessionManager.getEntries(),
+        this.persistedEntryIDs,
+        leafID,
+        this.nestedMutationPathsByCallID,
+      );
       const files = slice && slice.mutatedPaths.length > 0
         ? await this.resolveMutatedFiles(slice.mutatedPaths, ctx.cwd)
         : [];
@@ -369,6 +446,13 @@ export class MadeleineLifecycle {
     }
     return files;
   }
+}
+
+function appendContextBlock(event: ToolResultEvent, block: string): ToolResultEventResult {
+  return {
+    content: [...event.content, { type: "text", text: block }],
+    ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
+  };
 }
 
 function seedPersistedEntryIDs(

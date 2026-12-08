@@ -119,4 +119,50 @@ describe("transcript extraction (v0.2)", () => {
     expect(rendered).toContain("abcdef123456 feat: retry");
     expect(rendered).toContain("[User]\nAdd retry logic");
   });
+
+  it("extracts settled edit and write mutations from codemode nestedCalls with fallback paths", () => {
+    const entries = [
+      {
+        type: "message",
+        id: "e1",
+        parentId: null,
+        timestamp: "2026-01-01T00:00:00Z",
+        message: { role: "user", content: "Batch edits in codemode" },
+      },
+      {
+        type: "message",
+        id: "e2",
+        parentId: "e1",
+        timestamp: "2026-01-01T00:01:00Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "cm-1",
+          toolName: "codemode",
+          content: [{ type: "text", text: "Script completed" }],
+          isError: false,
+          nestedCalls: {
+            complete: false,
+            calls: [
+              { id: "cm-1/1", name: "read", arguments: { path: "src/ignored.ts" }, status: "ok" },
+              { id: "cm-1/2", name: "edit", arguments: { path: "src/a.ts" }, status: "ok" },
+              // Large write whose arguments Pi omitted due to the 8KB nested-call limit.
+              { id: "cm-1/3", name: "write", argumentsBytes: 12000, status: "ok" },
+              { id: "cm-1/4", name: "edit", arguments: { path: "src/fail.ts" }, status: "error", error: "oldText not found" },
+              { id: "cm-1/5", name: "write", arguments: { path: "src/aborted.ts" }, status: "unfinished" },
+            ],
+          },
+        },
+      },
+    ] as unknown as SessionEntry[];
+
+    const fallbackPaths = new Map([["cm-1/3", "src/large.ts"]]);
+    const slice = extractBranchSlice(entries, new Set(), "e2", fallbackPaths);
+    expect(slice?.mutatedPaths).toEqual(["src/a.ts", "src/large.ts"]);
+    expect(slice?.entries).toEqual([
+      { kind: "user", text: "Batch edits in codemode" },
+      { kind: "mutation", operation: "edit", path: "src/a.ts", status: "success" },
+      { kind: "mutation", operation: "write", path: "src/large.ts", status: "success" },
+      { kind: "mutation", operation: "edit", path: "src/fail.ts", status: "failure", error: "oldText not found" },
+    ]);
+  });
 });
