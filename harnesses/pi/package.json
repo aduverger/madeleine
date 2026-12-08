@@ -66,5 +66,8 @@
     "typebox": "1.3.21",
     "typescript": "5.9.3",
     "vitest": "4.1.12"
+  },
+  "overrides": {
+    "minimatch": "^11.0.10"
   }
 }
