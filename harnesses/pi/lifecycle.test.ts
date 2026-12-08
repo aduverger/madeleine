@@ -330,8 +330,6 @@ describe("MadeleineLifecycle", () => {
       await writeFile(fileA, "a\n");
       await writeFile(fileB, "b\n");
       const realRepo = await realpath(repo);
-      const realA = await realpath(fileA);
-      const realB = await realpath(fileB);
 
       const client: LifecycleClient = {
         async resolveRepository() {
@@ -366,7 +364,7 @@ describe("MadeleineLifecycle", () => {
         },
         async contextForPaths(req) {
           const target = req.paths[0]!;
-          if (target === realA) {
+          if (target === fileA) {
             return [
               {
                 path: "a.ts",
@@ -383,7 +381,7 @@ describe("MadeleineLifecycle", () => {
               },
             ];
           }
-          if (target === realB) {
+          if (target === fileB) {
             return [
               {
                 path: "b.ts",
@@ -548,7 +546,6 @@ describe("MadeleineLifecycle", () => {
       const fileBig = join(repo, "big.ts");
       await writeFile(fileBig, "export const x = 1;\n");
       const realRepo = await realpath(repo);
-      const realBig = await realpath(fileBig);
 
       const createdRequests: any[] = [];
       const client: LifecycleClient = {
@@ -704,7 +701,7 @@ describe("MadeleineLifecycle", () => {
 
       expect(createdRequests).toHaveLength(1);
       expect(createdRequests[0].files).toEqual([
-        { repository_root: realRepo, path: realBig, base_sha: "sha-commit" },
+        { repository_root: realRepo, path: fileBig, base_sha: "sha-commit" },
       ]);
       expect(createdRequests[0].commits).toEqual([{ repository_root: realRepo, sha: "sha-commit" }]);
     } finally {
