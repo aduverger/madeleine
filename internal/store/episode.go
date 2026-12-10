@@ -7,40 +7,26 @@ import (
 	"time"
 )
 
+const selectEpisodeQuery = `
+	SELECT e.id, e.conversation_id, c.harness, c.external_id, e.boundary_cursor,
+	       e.compaction_epoch, e.summary_status, e.l1, e.l2,
+	       e.started_at, e.ended_at, e.created_at, e.published_at
+	FROM episodes e
+	JOIN conversations c ON c.id = e.conversation_id`
+
 func (tx *Tx) FindEpisodeByBoundary(ctx context.Context, conversationID, boundaryCursor string) (EpisodeRecord, bool, error) {
-	return loadEpisodeByQuery(ctx, tx.tx, `
-		SELECT e.id, e.conversation_id, c.harness, c.external_id, e.boundary_cursor,
-		       e.compaction_epoch, e.summary_status, e.l1, e.l2,
-		       e.started_at, e.ended_at, e.created_at, e.published_at
-		FROM episodes e
-		JOIN conversations c ON c.id = e.conversation_id
-		WHERE e.conversation_id = ? AND e.boundary_cursor = ?`,
+	return loadEpisodeByQuery(ctx, tx.tx,
+		selectEpisodeQuery+" WHERE e.conversation_id = ? AND e.boundary_cursor = ?",
 		conversationID, boundaryCursor,
 	)
 }
 
 func (db *DB) GetEpisode(ctx context.Context, episodeID string) (EpisodeRecord, bool, error) {
-	return loadEpisodeByQuery(ctx, db.db, `
-		SELECT e.id, e.conversation_id, c.harness, c.external_id, e.boundary_cursor,
-		       e.compaction_epoch, e.summary_status, e.l1, e.l2,
-		       e.started_at, e.ended_at, e.created_at, e.published_at
-		FROM episodes e
-		JOIN conversations c ON c.id = e.conversation_id
-		WHERE e.id = ?`,
-		episodeID,
-	)
+	return loadEpisodeByQuery(ctx, db.db, selectEpisodeQuery+" WHERE e.id = ?", episodeID)
 }
 
 func (tx *Tx) GetEpisode(ctx context.Context, episodeID string) (EpisodeRecord, bool, error) {
-	return loadEpisodeByQuery(ctx, tx.tx, `
-		SELECT e.id, e.conversation_id, c.harness, c.external_id, e.boundary_cursor,
-		       e.compaction_epoch, e.summary_status, e.l1, e.l2,
-		       e.started_at, e.ended_at, e.created_at, e.published_at
-		FROM episodes e
-		JOIN conversations c ON c.id = e.conversation_id
-		WHERE e.id = ?`,
-		episodeID,
-	)
+	return loadEpisodeByQuery(ctx, tx.tx, selectEpisodeQuery+" WHERE e.id = ?", episodeID)
 }
 
 func (tx *Tx) SaveEpisode(
@@ -292,15 +278,8 @@ func (tx *Tx) PublishEpisodeSummary(
 }
 
 func (db *DB) ListPendingEpisodes(ctx context.Context, limit int) ([]PendingEpisodeRecord, error) {
-	rows, err := db.db.QueryContext(ctx, `
-		SELECT e.id, e.conversation_id, c.harness, c.external_id, e.boundary_cursor,
-		       e.compaction_epoch, e.summary_status, e.l1, e.l2,
-		       e.started_at, e.ended_at, e.created_at, e.published_at
-		FROM episodes e
-		JOIN conversations c ON c.id = e.conversation_id
-		WHERE e.summary_status = 'pending'
-		ORDER BY e.created_at ASC, e.id ASC
-		LIMIT ?`,
+	rows, err := db.db.QueryContext(ctx,
+		selectEpisodeQuery+" WHERE e.summary_status = 'pending' ORDER BY e.created_at ASC, e.id ASC LIMIT ?",
 		limit,
 	)
 	if err != nil {

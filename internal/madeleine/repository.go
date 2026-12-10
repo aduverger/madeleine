@@ -30,14 +30,8 @@ func (s *Service) resolveRepository(
 	target := strings.TrimSpace(repositoryRoot)
 	if target != "" {
 		if cleanRoot, err := cleanExistingDir(target); err == nil {
-			if id, ok := s.lookupCachedRepoID(cleanRoot); ok {
-				return resolvedRepository{id: id, worktreeRoot: cleanRoot}, nil
-			}
-			if id, found, lookupErr := s.database.FindRepositoryIDByAlias(
-				ctx, repositoryAliasWorktreeRoot, cleanRoot,
-			); lookupErr == nil && found {
-				s.cacheRepoID(cleanRoot, id)
-				return resolvedRepository{id: id, worktreeRoot: cleanRoot}, nil
+			if repo, ok := s.lookupRegisteredWorktree(ctx, cleanRoot); ok {
+				return repo, nil
 			}
 		}
 		return s.discoverAndEnsureRepository(ctx, target)
@@ -48,17 +42,23 @@ func (s *Service) resolveRepository(
 		return resolvedRepository{}, wrapError("resolve repository", "", ErrNotGitRepository)
 	}
 	if root := gitcmd.FindWorktreeRoot(fallback); root != "" {
-		if id, ok := s.lookupCachedRepoID(root); ok {
-			return resolvedRepository{id: id, worktreeRoot: root}, nil
-		}
-		if id, found, lookupErr := s.database.FindRepositoryIDByAlias(
-			ctx, repositoryAliasWorktreeRoot, root,
-		); lookupErr == nil && found {
-			s.cacheRepoID(root, id)
-			return resolvedRepository{id: id, worktreeRoot: root}, nil
+		if repo, ok := s.lookupRegisteredWorktree(ctx, root); ok {
+			return repo, nil
 		}
 	}
 	return s.discoverAndEnsureRepository(ctx, fallback)
+}
+
+func (s *Service) lookupRegisteredWorktree(ctx context.Context, root string) (resolvedRepository, bool) {
+	if id, ok := s.lookupCachedRepoID(root); ok {
+		return resolvedRepository{id: id, worktreeRoot: root}, true
+	}
+	id, found, err := s.database.FindRepositoryIDByAlias(ctx, repositoryAliasWorktreeRoot, root)
+	if err != nil || !found {
+		return resolvedRepository{}, false
+	}
+	s.cacheRepoID(root, id)
+	return resolvedRepository{id: id, worktreeRoot: root}, true
 }
 
 func (s *Service) discoverAndEnsureRepository(ctx context.Context, path string) (resolvedRepository, error) {

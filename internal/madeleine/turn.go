@@ -143,15 +143,14 @@ func (s *Service) RecordCheckpoint(ctx context.Context, request RecordCheckpoint
 		if err != nil {
 			return err
 		}
-		conversation, err := transaction.UpsertConversation(
-			ctx, string(convID), string(request.ConversationKey.Harness),
-			request.ConversationKey.ExternalID, now,
-		)
-		if err != nil {
-			return err
-		}
-
 		if request.Slice != nil {
+			conversation, err := transaction.UpsertConversation(
+				ctx, string(convID), string(request.ConversationKey.Harness),
+				request.ConversationKey.ExternalID, now,
+			)
+			if err != nil {
+				return err
+			}
 			existing, found, err := transaction.FindEpisodeByBoundary(ctx, conversation.ID, request.Slice.BoundaryCursor)
 			if err != nil {
 				return err
@@ -188,12 +187,8 @@ func (s *Service) RecordCheckpoint(ctx context.Context, request RecordCheckpoint
 			}
 		}
 
-		bumpedID, err := newConversationID()
-		if err != nil {
-			return err
-		}
 		conversationRecord, err = transaction.BumpCompactionEpoch(
-			ctx, string(bumpedID), string(request.ConversationKey.Harness),
+			ctx, string(convID), string(request.ConversationKey.Harness),
 			request.ConversationKey.ExternalID, now,
 		)
 		return err

@@ -21,9 +21,10 @@ import type {
   RecordCheckpointRequest,
   RecordCheckpointResult,
   RenderedFileContext,
+  TurnSlice,
 } from "./rpc.ts";
 import { SummaryQueue, type SummaryClient } from "./summary.ts";
-import { extractBranchSlice, findCompactionEvictedLeafID } from "./transcript.ts";
+import { extractBranchSlice, findCompactionEvictedLeafID, type ExtractedBranchSlice } from "./transcript.ts";
 import { resolvePiToolPath, WorkspaceTracker, type WorkspaceClient } from "./workspace.ts";
 
 export interface LifecycleClient extends SummaryClient, WorkspaceClient {
@@ -200,20 +201,11 @@ export class MadeleineLifecycle {
         ? await this.resolveMutatedFiles(slice.mutatedPaths, ctx.cwd)
         : [];
 
+      const turnSlice = toTurnSlice(slice, files);
       const res = await this.client.recordCheckpoint(
         {
           conversation_key: { harness: "pi", external_id: this.externalID },
-          ...(slice && files.length > 0
-            ? {
-              slice: {
-                boundary_cursor: slice.boundaryCursor,
-                started_at: slice.startedAt,
-                ended_at: slice.endedAt,
-                entries: slice.entries,
-                files,
-              },
-            }
-            : {}),
+          ...(turnSlice ? { slice: turnSlice } : {}),
         },
         this.workController.signal,
       );
@@ -374,22 +366,13 @@ export class MadeleineLifecycle {
         ? await this.resolveMutatedFiles(slice.mutatedPaths, ctx.cwd)
         : [];
 
+      const turnSlice = toTurnSlice(slice, files);
       const res = await this.client.observeTurn(
         {
           conversation_key: { harness: "pi", external_id: this.externalID },
           turn_started_at: new Date(this.turnStartedAtMs).toISOString(),
           worktrees,
-          ...(slice && files.length > 0
-            ? {
-              slice: {
-                boundary_cursor: slice.boundaryCursor,
-                started_at: slice.startedAt,
-                ended_at: slice.endedAt,
-                entries: slice.entries,
-                files,
-              },
-            }
-            : {}),
+          ...(turnSlice ? { slice: turnSlice } : {}),
         },
         this.workController.signal,
       );
@@ -420,6 +403,20 @@ export class MadeleineLifecycle {
     }
     return files;
   }
+}
+
+function toTurnSlice(
+  slice: ExtractedBranchSlice | undefined,
+  files: EpisodeFileInput[],
+): TurnSlice | undefined {
+  if (!slice || files.length === 0) return undefined;
+  return {
+    boundary_cursor: slice.boundaryCursor,
+    started_at: slice.startedAt,
+    ended_at: slice.endedAt,
+    entries: slice.entries,
+    files,
+  };
 }
 
 function appendContextBlock(event: ToolResultEvent, block: string): ToolResultEventResult {
