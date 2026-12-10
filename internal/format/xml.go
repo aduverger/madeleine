@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/aduverger/madeleine/internal/madeleine"
 )
@@ -82,22 +81,21 @@ func RenderEpisode(detail madeleine.EpisodeDetail) string {
 		for _, c := range detail.Commits {
 			sha := shortSHA(c.CurrentSHA)
 			label := repositoryLabel(c.RepositoryLabel, string(c.RepositoryID))
-			var line strings.Builder
 			if label != "" {
-				fmt.Fprintf(&line, "- [%s] %s", label, sha)
+				fmt.Fprintf(&body, "- [%s] %s", label, sha)
 			} else {
-				fmt.Fprintf(&line, "- %s", sha)
+				fmt.Fprintf(&body, "- %s", sha)
 			}
 			if c.Subject != "" {
-				line.WriteByte(' ')
-				line.WriteString(c.Subject)
+				body.WriteByte(' ')
+				body.WriteString(c.Subject)
 			}
 			if c.LandedSHA != "" {
-				fmt.Fprintf(&line, " (landed: %s)", shortSHA(c.LandedSHA))
+				fmt.Fprintf(&body, " (landed: %s)", shortSHA(c.LandedSHA))
 			} else if c.Branch != "" {
-				fmt.Fprintf(&line, " (branch: %s)", c.Branch)
+				fmt.Fprintf(&body, " (branch: %s)", c.Branch)
 			}
-			body.WriteString(line.String() + "\n")
+			body.WriteByte('\n')
 		}
 	}
 
@@ -284,7 +282,7 @@ func formatTranscriptEntry(entry madeleine.TranscriptEntry) string {
 }
 
 func wrapBoundedXML(openTag, closeTag, rawBody string) (string, bool) {
-	escapedBody := strings.TrimSuffix(escapeXMLText(rawBody), "\n")
+	escapedBody := strings.TrimSuffix(xmlTextEscaper.Replace(rawBody), "\n")
 	full := openTag + "\n" + escapedBody + "\n" + closeTag
 	if len(full) <= maxOutputBytes && countLines(full) <= maxOutputLines {
 		return full, false
@@ -317,7 +315,7 @@ func truncateHead(text string, maxBytes, maxLines int) string {
 		if out.Len()+sep+len(line) > maxBytes {
 			remaining := maxBytes - out.Len() - sep
 			if remaining > 0 {
-				partial := truncateUTF8(line, remaining)
+				partial := truncateXMLHead(line, remaining)
 				if partial != "" {
 					if i > 0 {
 						out.WriteByte('\n')
@@ -342,28 +340,18 @@ func countLines(s string) int {
 	return strings.Count(s, "\n") + 1
 }
 
-func truncateUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
+func truncateXMLHead(s string, maxBytes int) string {
+	trimmed := trimHeadUTF8(s, maxBytes)
+	if len(trimmed) == len(s) {
+		return trimmed
 	}
 	// Avoid splitting an XML entity like &amp; or &lt; at the truncation boundary.
-	if amp := strings.LastIndexByte(s[:cut], '&'); amp >= 0 && cut-amp <= 6 {
-		if !strings.ContainsRune(s[amp:cut], ';') {
-			cut = amp
+	if amp := strings.LastIndexByte(trimmed, '&'); amp >= 0 && len(trimmed)-amp <= 6 {
+		if !strings.ContainsRune(trimmed[amp:], ';') {
+			return trimmed[:amp]
 		}
 	}
-	return s[:cut]
-}
-
-func escapeXMLText(s string) string {
-	return xmlTextEscaper.Replace(s)
+	return trimmed
 }
 
 func escapeXMLAttr(s string) string {
