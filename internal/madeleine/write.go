@@ -42,10 +42,11 @@ func (s *Service) CreateEpisode(ctx context.Context, request CreateEpisodeReques
 		if repo, exists := reposByInputRoot[root]; exists {
 			return repo, nil
 		}
-		repo, resolveErr := s.ResolveRepository(ctx, root)
+		repoID, worktreeRoot, resolveErr := s.resolveReadRepository(ctx, "", root, "")
 		if resolveErr != nil {
 			return Repository{}, resolveErr
 		}
+		repo := Repository{ID: repoID, WorktreeRoot: worktreeRoot}
 		reposByInputRoot[root] = repo
 		return repo, nil
 	}

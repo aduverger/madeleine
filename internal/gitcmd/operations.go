@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	operationTimeout = 5 * time.Second
+	operationTimeout = 15 * time.Second
 	maxPatchIDBytes  = 8 * 1024 * 1024
 )
 

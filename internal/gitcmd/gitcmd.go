@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	discoveryTimeout = 5 * time.Second
+	discoveryTimeout = 15 * time.Second
 	maxStderrBytes   = 4096
 	commandWaitDelay = 100 * time.Millisecond
 )
@@ -34,7 +34,12 @@ type commandError struct {
 
 func (e *commandError) Error() string {
 	status := "could not start"
-	if e.ExitStatus >= 0 {
+	switch {
+	case errors.Is(e.Err, context.DeadlineExceeded):
+		status = "timed out"
+	case errors.Is(e.Err, context.Canceled):
+		status = "canceled"
+	case e.ExitStatus >= 0:
 		status = fmt.Sprintf("exited with status %d", e.ExitStatus)
 	}
 	if e.Stderr == "" {
