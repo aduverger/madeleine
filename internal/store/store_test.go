@@ -413,3 +413,27 @@ func databaseObjectExists(t *testing.T, db *sql.DB, objectType, name string) boo
 	}
 	return count == 1
 }
+
+type fakeSQLiteCodeError struct{ code int }
+
+func (e fakeSQLiteCodeError) Error() string { return "sqlite busy" }
+func (e fakeSQLiteCodeError) Code() int     { return e.code }
+
+func TestWrapSQLiteErrorMapsContentionToErrBusy(t *testing.T) {
+	t.Parallel()
+
+	for _, code := range []int{5, 6, 5 | (1 << 8), 6 | (2 << 8)} {
+		wrapped := wrapSQLiteError(fakeSQLiteCodeError{code: code})
+		if !errors.Is(wrapped, ErrBusy) {
+			t.Errorf("wrapSQLiteError(code=%d) does not match ErrBusy: %v", code, wrapped)
+		}
+	}
+
+	other := errors.New("other error")
+	if wrapped := wrapSQLiteError(other); errors.Is(wrapped, ErrBusy) || !errors.Is(wrapped, other) {
+		t.Fatalf("wrapSQLiteError(other) = %v, want original non-busy error", wrapped)
+	}
+	if wrapped := wrapSQLiteError(fakeSQLiteCodeError{code: 19}); errors.Is(wrapped, ErrBusy) {
+		t.Fatalf("constraint error should not match ErrBusy: %v", wrapped)
+	}
+}

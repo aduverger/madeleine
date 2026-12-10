@@ -133,7 +133,7 @@ func queryPathCandidates(
 ) ([]PathEpisodeCandidate, error) {
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	defer rows.Close()
 
@@ -154,7 +154,7 @@ func queryPathCandidates(
 			&l1,
 			&endedAt,
 		); err != nil {
-			return nil, err
+			return nil, wrapSQLiteError(err)
 		}
 		candidate.L1 = optionalString(l1)
 		candidate.Landed = landed
@@ -165,5 +165,5 @@ func queryPathCandidates(
 		}
 		candidates = append(candidates, candidate)
 	}
-	return candidates, rows.Err()
+	return candidates, wrapSQLiteError(rows.Err())
 }

@@ -4,15 +4,18 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/aduverger/madeleine/internal/gitcmd"
 	"github.com/aduverger/madeleine/internal/repopath"
+	"github.com/aduverger/madeleine/internal/store"
 )
 
 var (
 	ErrNotFound          = errors.New("not found")
 	ErrConflict          = errors.New("conflict")
 	ErrInvalidState      = errors.New("invalid state")
-	ErrNotGitRepository  = errors.New("not a Git repository")
+	ErrNotGitRepository  = gitcmd.ErrNotGitRepository
 	ErrOutsideRepository = repopath.ErrOutsideRepository
+	ErrBusy              = store.ErrBusy
 )
 
 type operationError struct {

@@ -47,10 +47,6 @@ func decodeRequest(input io.Reader) (json.RawMessage, *boundaryError) {
 	return *request.Params, nil
 }
 
-func WriteSuccessResponse(output io.Writer, result any) error {
-	return encodeResponse(output, successResponse(result))
-}
-
 func encodeResponse(output io.Writer, response responseEnvelope) error {
 	encoder := json.NewEncoder(output)
 	encoder.SetEscapeHTML(false)

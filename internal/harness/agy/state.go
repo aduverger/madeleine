@@ -179,40 +179,6 @@ func safeStateFilename(conversationID string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-func findWorktreeRoot(targetPath string) string {
-	trimmed := strings.TrimSpace(targetPath)
-	if trimmed == "" {
-		return ""
-	}
-	absPath, err := filepath.Abs(trimmed)
-	if err != nil {
-		return ""
-	}
-	dir := absPath
-	if info, statErr := os.Stat(dir); statErr == nil {
-		if !info.IsDir() {
-			dir = filepath.Dir(dir)
-		}
-	} else {
-		dir = filepath.Dir(dir)
-	}
-	if resolved, evalErr := filepath.EvalSymlinks(dir); evalErr == nil {
-		dir = resolved
-	}
-	dir = filepath.Clean(dir)
-
-	for {
-		if _, statErr := os.Stat(filepath.Join(dir, ".git")); statErr == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return ""
-		}
-		dir = parent
-	}
-}
-
 func resolveToolTargetPath(targetPath, cwd string) string {
 	trimmed := strings.TrimSpace(targetPath)
 	if trimmed == "" {

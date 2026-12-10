@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	DiscoveryTimeout = 5 * time.Second
-	MaxStderrBytes   = 4096
+	discoveryTimeout = 15 * time.Second
+	maxStderrBytes   = 4096
 	commandWaitDelay = 100 * time.Millisecond
 )
 
@@ -25,16 +25,21 @@ var (
 	secretValue    = regexp.MustCompile(`(?i)\b(password|passwd|token|secret|api[_-]?key)=([^\s]+)`)
 )
 
-type CommandError struct {
+type commandError struct {
 	Operation  string
 	ExitStatus int
 	Stderr     string
 	Err        error
 }
 
-func (e *CommandError) Error() string {
+func (e *commandError) Error() string {
 	status := "could not start"
-	if e.ExitStatus >= 0 {
+	switch {
+	case errors.Is(e.Err, context.DeadlineExceeded):
+		status = "timed out"
+	case errors.Is(e.Err, context.Canceled):
+		status = "canceled"
+	case e.ExitStatus >= 0:
 		status = fmt.Sprintf("exited with status %d", e.ExitStatus)
 	}
 	if e.Stderr == "" {
@@ -43,16 +48,13 @@ func (e *CommandError) Error() string {
 	return fmt.Sprintf("git %s %s: %s", e.Operation, status, e.Stderr)
 }
 
-func (e *CommandError) Unwrap() error {
+func (e *commandError) Unwrap() error {
 	return e.Err
 }
 
-func Run(ctx context.Context, executable, workingDirectory string, args []string, timeout time.Duration) ([]byte, error) {
+func run(ctx context.Context, executable, workingDirectory string, args []string, timeout time.Duration) ([]byte, error) {
 	if executable == "" {
 		return nil, errors.New("git executable is required")
-	}
-	if workingDirectory == "" {
-		return nil, errors.New("git working directory is required")
 	}
 	if len(args) == 0 {
 		return nil, errors.New("git argument slice is required")
@@ -65,11 +67,13 @@ func Run(ctx context.Context, executable, workingDirectory string, args []string
 	defer cancel()
 
 	command := exec.CommandContext(commandContext, executable, args...)
-	command.Dir = workingDirectory
+	if workingDirectory != "" {
+		command.Dir = workingDirectory
+	}
 	command.Env = environmentWithoutRepositoryOverrides()
 	command.WaitDelay = commandWaitDelay
 	var stdout bytes.Buffer
-	stderr := &limitedBuffer{limit: MaxStderrBytes}
+	stderr := &limitedBuffer{limit: maxStderrBytes}
 	command.Stdout = &stdout
 	command.Stderr = stderr
 
@@ -83,7 +87,7 @@ func Run(ctx context.Context, executable, workingDirectory string, args []string
 		if errors.As(err, &exitError) && commandContext.Err() == nil {
 			exitStatus = exitError.ExitCode()
 		}
-		return nil, &CommandError{
+		return nil, &commandError{
 			Operation:  sanitizeOperation(args[0]),
 			ExitStatus: exitStatus,
 			Stderr:     sanitizeStderr(stderr.buffer.Bytes(), stderr.truncated),

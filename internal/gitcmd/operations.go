@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -13,7 +12,7 @@ import (
 )
 
 const (
-	OperationTimeout = 5 * time.Second
+	operationTimeout = 15 * time.Second
 	maxPatchIDBytes  = 8 * 1024 * 1024
 )
 
@@ -26,7 +25,7 @@ type CommitInfo struct {
 }
 
 func HeadSHA(ctx context.Context, worktree string) (string, error) {
-	out, err := Run(ctx, "git", worktree, []string{"rev-parse", "--verify", "HEAD"}, OperationTimeout)
+	out, err := run(ctx, "git", worktree, []string{"rev-parse", "--verify", "HEAD"}, operationTimeout)
 	if err != nil {
 		return "", err
 	}
@@ -34,9 +33,9 @@ func HeadSHA(ctx context.Context, worktree string) (string, error) {
 }
 
 func CurrentBranch(ctx context.Context, worktree string) (string, error) {
-	out, err := Run(ctx, "git", worktree, []string{"symbolic-ref", "--quiet", "--short", "HEAD"}, OperationTimeout)
+	out, err := run(ctx, "git", worktree, []string{"symbolic-ref", "--quiet", "--short", "HEAD"}, operationTimeout)
 	if err != nil {
-		var cmdErr *CommandError
+		var cmdErr *commandError
 		if errors.As(err, &cmdErr) && cmdErr.ExitStatus == 1 {
 			return "", nil
 		}
@@ -46,9 +45,9 @@ func CurrentBranch(ctx context.Context, worktree string) (string, error) {
 }
 
 func OriginDefaultRef(ctx context.Context, worktree string) (string, string, error) {
-	out, err := Run(ctx, "git", worktree, []string{"symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"}, OperationTimeout)
+	out, err := run(ctx, "git", worktree, []string{"symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"}, operationTimeout)
 	if err != nil {
-		var cmdErr *CommandError
+		var cmdErr *commandError
 		if errors.As(err, &cmdErr) && cmdErr.ExitStatus == 1 {
 			return "", "", nil
 		}
@@ -63,10 +62,10 @@ func OriginDefaultRef(ctx context.Context, worktree string) (string, string, err
 }
 
 func CommitMetadata(ctx context.Context, worktree, sha string) (CommitInfo, error) {
-	out, err := Run(
+	out, err := run(
 		ctx, "git", worktree,
 		[]string{"show", "--no-patch", "--format=%H%x1f%ae%x1f%aI%x1f%cI%x1f%s", sha},
-		OperationTimeout,
+		operationTimeout,
 	)
 	if err != nil {
 		return CommitInfo{}, err
@@ -82,7 +81,7 @@ func CommitsBetween(ctx context.Context, worktree, oldRef, newRef string, limit 
 	if oldRef != "" {
 		revRange = oldRef + ".." + newRef
 	}
-	out, err := Run(
+	out, err := run(
 		ctx, "git", worktree,
 		[]string{
 			"log",
@@ -91,7 +90,7 @@ func CommitsBetween(ctx context.Context, worktree, oldRef, newRef string, limit 
 			"--format=%H%x1f%ae%x1f%aI%x1f%cI%x1f%s%x1e",
 			revRange,
 		},
-		OperationTimeout,
+		operationTimeout,
 	)
 	if err != nil {
 		return nil, err
@@ -100,7 +99,7 @@ func CommitsBetween(ctx context.Context, worktree, oldRef, newRef string, limit 
 }
 
 func PatchID(ctx context.Context, worktree, sha string) (string, error) {
-	commandCtx, cancel := context.WithTimeout(ctx, OperationTimeout)
+	commandCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 
 	env := environmentWithoutRepositoryOverrides()
@@ -109,7 +108,7 @@ func PatchID(ctx context.Context, worktree, sha string) (string, error) {
 	diffCmd.Dir = worktree
 	diffCmd.Env = env
 	diffCmd.WaitDelay = commandWaitDelay
-	diffStderr := &limitedBuffer{limit: MaxStderrBytes}
+	diffStderr := &limitedBuffer{limit: maxStderrBytes}
 	diffCmd.Stderr = diffStderr
 
 	pipe, err := diffCmd.StdoutPipe()
@@ -123,12 +122,12 @@ func PatchID(ctx context.Context, worktree, sha string) (string, error) {
 	patchCmd.WaitDelay = commandWaitDelay
 	patchCmd.Stdin = pipe
 	patchStdout := &limitedBuffer{limit: maxPatchIDBytes}
-	patchStderr := &limitedBuffer{limit: MaxStderrBytes}
+	patchStderr := &limitedBuffer{limit: maxStderrBytes}
 	patchCmd.Stdout = patchStdout
 	patchCmd.Stderr = patchStderr
 
 	if err := diffCmd.Start(); err != nil {
-		return "", &CommandError{
+		return "", &commandError{
 			Operation:  "diff-tree",
 			ExitStatus: -1,
 			Err:        err,
@@ -137,7 +136,7 @@ func PatchID(ctx context.Context, worktree, sha string) (string, error) {
 	if err := patchCmd.Start(); err != nil {
 		_ = diffCmd.Process.Kill()
 		_ = diffCmd.Wait()
-		return "", &CommandError{
+		return "", &commandError{
 			Operation:  "patch-id",
 			ExitStatus: -1,
 			Err:        err,
@@ -162,10 +161,10 @@ func PatchID(ctx context.Context, worktree, sha string) (string, error) {
 }
 
 func ChangedPaths(ctx context.Context, worktree, sha string) ([]string, error) {
-	out, err := Run(
+	out, err := run(
 		ctx, "git", worktree,
 		[]string{"diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", "-z", sha},
-		OperationTimeout,
+		operationTimeout,
 	)
 	if err != nil {
 		return nil, err
@@ -192,15 +191,15 @@ func IsAncestor(ctx context.Context, worktree, ancestorSHA, descendantRef string
 	if ancestorSHA == "" || descendantRef == "" {
 		return false, nil
 	}
-	_, err := Run(
+	_, err := run(
 		ctx, "git", worktree,
 		[]string{"merge-base", "--is-ancestor", ancestorSHA, descendantRef},
-		OperationTimeout,
+		operationTimeout,
 	)
 	if err == nil {
 		return true, nil
 	}
-	if cmdErr, ok := errors.AsType[*CommandError](err); ok {
+	if cmdErr, ok := errors.AsType[*commandError](err); ok {
 		if cmdErr.ExitStatus == 1 {
 			return false, nil
 		}
@@ -209,55 +208,6 @@ func IsAncestor(ctx context.Context, worktree, ancestorSHA, descendantRef string
 		}
 	}
 	return false, err
-}
-
-func OriginGitHubRepo(origin string) (string, string, bool) {
-	trimmed := strings.TrimSpace(origin)
-	if trimmed == "" {
-		return "", "", false
-	}
-
-	var host, repoPath string
-	switch {
-	case strings.Contains(trimmed, "://"):
-		parsed, err := url.Parse(trimmed)
-		if err != nil {
-			return "", "", false
-		}
-		host = strings.ToLower(parsed.Hostname())
-		repoPath = parsed.Path
-	case strings.Contains(trimmed, ":"):
-		colon := strings.IndexByte(trimmed, ':')
-		slash := strings.IndexByte(trimmed, '/')
-		if colon <= 0 || (slash >= 0 && slash < colon) {
-			return "", "", false
-		}
-		hostPart := trimmed[:colon]
-		if at := strings.LastIndexByte(hostPart, '@'); at >= 0 {
-			hostPart = hostPart[at+1:]
-		}
-		host = strings.ToLower(strings.TrimSpace(hostPart))
-		repoPath = trimmed[colon+1:]
-	default:
-		first, rest, ok := strings.Cut(trimmed, "/")
-		if !ok {
-			return "", "", false
-		}
-		host = strings.ToLower(strings.TrimSpace(first))
-		repoPath = rest
-	}
-
-	if host != "github.com" {
-		return "", "", false
-	}
-	repoPath = strings.Trim(repoPath, "/")
-	repoPath = strings.TrimSuffix(repoPath, ".git")
-	repoPath = strings.Trim(repoPath, "/")
-	owner, repo, ok := strings.Cut(repoPath, "/")
-	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
-		return "", "", false
-	}
-	return owner, repo, true
 }
 
 func SameTimestamp(a, b string) bool {
@@ -332,7 +282,7 @@ func wrapPipeError(commandCtx context.Context, operation string, err error, stde
 	if errors.As(err, &exitError) && commandCtx.Err() == nil {
 		exitStatus = exitError.ExitCode()
 	}
-	return &CommandError{
+	return &commandError{
 		Operation:  operation,
 		ExitStatus: exitStatus,
 		Stderr:     sanitizeStderr(stderr.buffer.Bytes(), stderr.truncated),

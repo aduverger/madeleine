@@ -8,6 +8,7 @@ formatters:
 linters:
   default: standard
   enable:
+    - depguard
     - errorlint
     - gosec
     - modernize
@@ -17,6 +18,98 @@ linters:
     - sqlclosecheck
     - unparam
   settings:
+    depguard:
+      rules:
+        cmd-entrypoint:
+          files:
+            - "**/cmd/madeleine/*.go"
+            - "!$test"
+          allow:
+            - "$gostd"
+            - "github.com/aduverger/madeleine/internal/cli"
+          deny:
+            - pkg: "os/exec"
+              desc: "entrypoint must not execute subprocesses"
+        repopath-leaf:
+          files:
+            - "**/internal/repopath/*.go"
+            - "!$test"
+          allow:
+            - "$gostd"
+          deny:
+            - pkg: "os/exec"
+              desc: "repopath must not execute subprocesses"
+        gitcmd-leaf:
+          files:
+            - "**/internal/gitcmd/*.go"
+            - "!$test"
+          allow:
+            - "$gostd"
+        store-leaf:
+          files:
+            - "**/internal/store/*.go"
+            - "!$test"
+          allow:
+            - "$gostd"
+            - "modernc.org/sqlite"
+          deny:
+            - pkg: "os/exec"
+              desc: "store must not execute subprocesses"
+        madeleine-core:
+          files:
+            - "**/internal/madeleine/*.go"
+            - "!$test"
+          allow:
+            - "$gostd"
+            - "github.com/google/uuid"
+            - "github.com/aduverger/madeleine/internal/store"
+            - "github.com/aduverger/madeleine/internal/gitcmd"
+            - "github.com/aduverger/madeleine/internal/repopath"
+          deny:
+            - pkg: "os/exec"
+              desc: "external binaries must run through internal/gitcmd"
+        rpc-adapter:
+          files:
+            - "**/internal/rpc/*.go"
+            - "!$test"
+          allow:
+            - "$gostd"
+            - "github.com/aduverger/madeleine/internal/madeleine"
+          deny:
+            - pkg: "os/exec"
+              desc: "rpc must not execute subprocesses"
+        mcp-adapter:
+          files:
+            - "**/internal/mcp/*.go"
+            - "!$test"
+          allow:
+            - "$gostd"
+            - "github.com/aduverger/madeleine/internal/madeleine"
+          deny:
+            - pkg: "os/exec"
+              desc: "mcp must not execute subprocesses"
+        agy-harness:
+          files:
+            - "**/internal/harness/agy/*.go"
+            - "!$test"
+          allow:
+            - "$gostd"
+            - "github.com/aduverger/madeleine/internal/madeleine"
+            - "github.com/aduverger/madeleine/internal/gitcmd"
+        cli-entrypoint:
+          files:
+            - "**/internal/cli/*.go"
+            - "!$test"
+          allow:
+            - "$gostd"
+            - "github.com/aduverger/madeleine/internal/madeleine"
+            - "github.com/aduverger/madeleine/internal/rpc"
+            - "github.com/aduverger/madeleine/internal/mcp"
+            - "github.com/aduverger/madeleine/internal/harness/agy"
+            - "github.com/aduverger/madeleine/internal/gitcmd"
+          deny:
+            - pkg: "os/exec"
+              desc: "cli must not execute subprocesses directly"
     gosec:
       excludes:
         - G304

@@ -193,7 +193,7 @@ func handlePostToolUse(
 			return
 		}
 		absPath := resolveToolTargetPath(extractPathArg(payload.ToolCall.Args), payload.CWD)
-		root := findWorktreeRoot(absPath)
+		root := gitcmd.FindWorktreeRoot(absPath)
 		if root == "" {
 			return
 		}
@@ -214,7 +214,7 @@ func handleReadToolUse(
 	if absPath == "" {
 		return
 	}
-	root := findWorktreeRoot(absPath)
+	root := gitcmd.FindWorktreeRoot(absPath)
 	if root == "" {
 		return
 	}
@@ -529,7 +529,7 @@ func discoverPayloadWorktrees(payload HookPayload) []string {
 	seen := make(map[string]bool)
 	var roots []string
 	add := func(path string) {
-		root := findWorktreeRoot(path)
+		root := gitcmd.FindWorktreeRoot(path)
 		if root == "" || seen[root] {
 			return
 		}
@@ -609,7 +609,7 @@ func buildEpisodeFiles(
 	files := make([]madeleine.EpisodeFileInput, 0, len(mutatedPaths))
 	for _, rawPath := range mutatedPaths {
 		absPath := resolveToolTargetPath(rawPath, cwd)
-		root := findWorktreeRoot(absPath)
+		root := gitcmd.FindWorktreeRoot(absPath)
 		if root == "" {
 			continue
 		}

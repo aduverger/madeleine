@@ -16,9 +16,10 @@ func TestDoctorInsideAndOutsideGit(t *testing.T) {
 	build := BuildInfo{Version: "0.2.0", Commit: "abc123"}
 
 	t.Run("human inside Git", func(t *testing.T) {
+		home := t.TempDir()
 		var output, diagnostics bytes.Buffer
 		status := executeDoctor(context.Background(), repository, false, &output, &diagnostics,
-			t.TempDir(), build)
+			home, build)
 		if status != exitSuccess {
 			t.Fatalf("status = %d, stdout = %q, stderr = %q", status, output.String(), diagnostics.String())
 		}
@@ -36,6 +37,15 @@ func TestDoctorInsideAndOutsideGit(t *testing.T) {
 			if !strings.Contains(output.String(), check) {
 				t.Errorf("stdout does not contain %q: %q", check, output.String())
 			}
+		}
+
+		// Doctor must remain read-only and never register the repository in SQLite.
+		var statusOut, statusErr bytes.Buffer
+		if code := runStatus(context.Background(), nil, &statusOut, &statusErr, home); code != exitSuccess {
+			t.Fatalf("status failed: code=%d stderr=%q", code, statusErr.String())
+		}
+		if !strings.Contains(statusOut.String(), "repositories: 0\n") {
+			t.Fatalf("doctor mutated repositories table: %q", statusOut.String())
 		}
 	})
 

@@ -6,11 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os/exec"
-	"strings"
 
+	"github.com/aduverger/madeleine/internal/gitcmd"
 	"github.com/aduverger/madeleine/internal/madeleine"
-	"github.com/aduverger/madeleine/internal/rpc"
 )
 
 type DoctorCheck struct {
@@ -59,7 +57,7 @@ func executeDoctor(
 
 	var outputError error
 	if jsonOutput {
-		outputError = rpc.WriteSuccessResponse(output, DoctorResult{Checks: checks})
+		outputError = writeJSONEnvelope(output, DoctorResult{Checks: checks})
 	} else {
 		outputError = writeHumanChecks(output, checks)
 	}
@@ -109,35 +107,30 @@ func runDoctorChecks(
 	}
 
 	checks = append(checks, checkGitExecutable(ctx))
-	checks = append(checks, checkRepository(ctx, service, repositoryPath))
+	checks = append(checks, checkRepository(ctx, repositoryPath))
 	return checks, service
 }
 
 func checkGitExecutable(ctx context.Context) DoctorCheck {
-	output, err := exec.CommandContext(ctx, "git", "--version").Output()
+	detail, err := gitcmd.GitVersion(ctx)
 	if err != nil {
 		return DoctorCheck{Name: "git_executable", Detail: "unavailable"}
 	}
-	detail := strings.TrimSpace(string(output))
 	if detail == "" {
 		detail = "available"
 	}
 	return DoctorCheck{Name: "git_executable", OK: true, Detail: detail}
 }
 
-func checkRepository(ctx context.Context, service *madeleine.Service, repositoryPath string) DoctorCheck {
+func checkRepository(ctx context.Context, repositoryPath string) DoctorCheck {
 	check := DoctorCheck{Name: "repository"}
-	if service == nil {
-		check.Detail = "application unavailable"
-		return check
-	}
-	if _, err := service.ResolveRepository(ctx, repositoryPath); err != nil {
-		if errors.Is(err, madeleine.ErrNotGitRepository) {
+	if _, err := gitcmd.DiscoverRepository(ctx, repositoryPath); err != nil {
+		if errors.Is(err, gitcmd.ErrNotGitRepository) {
 			check.OK = true
 			check.Detail = "workspace mode (not a Git repository)"
 			return check
 		}
-		check.Detail = rpc.OperationErrorMessage(err)
+		check.Detail = "not accessible"
 		return check
 	}
 	check.OK = true

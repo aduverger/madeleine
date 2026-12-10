@@ -133,11 +133,6 @@ func TestRunMethodValidation(t *testing.T) {
 	})
 }
 
-type sqliteBusyError struct{ code int }
-
-func (e sqliteBusyError) Error() string { return "SQL with password=secret" }
-func (e sqliteBusyError) Code() int     { return e.code }
-
 func TestMapOperationError(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -150,8 +145,7 @@ func TestMapOperationError(t *testing.T) {
 		{name: "invalid state", err: madeleine.ErrInvalidState, code: codeInvalidState, message: "operation is not valid in the current state"},
 		{name: "not Git", err: madeleine.ErrNotGitRepository, code: codeNotGitRepository, message: "path is not inside a Git repository"},
 		{name: "outside repository", err: madeleine.ErrOutsideRepository, code: codeOutsideRepository, message: "path is outside the repository"},
-		{name: "database busy", err: fmt.Errorf("wrapped: %w", sqliteBusyError{code: 5}), code: codeDatabaseBusy, message: "database is busy"},
-		{name: "database locked", err: sqliteBusyError{code: 6}, code: codeDatabaseBusy, message: "database is busy"},
+		{name: "database busy", err: fmt.Errorf("wrapped: %w", madeleine.ErrBusy), code: codeDatabaseBusy, message: "database is busy"},
 		{name: "internal", err: errors.New("SELECT password=secret"), code: codeInternal, message: "internal error"},
 	}
 	for _, test := range tests {

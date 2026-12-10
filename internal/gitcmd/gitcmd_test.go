@@ -18,7 +18,7 @@ printf 'stdout:%s' "$2"
 printf 'warning only' >&2
 `)
 	argument := `$(touch should-not-exist)`
-	output, err := Run(context.Background(), executable, t.TempDir(), []string{"status", argument}, DiscoveryTimeout)
+	output, err := run(context.Background(), executable, t.TempDir(), []string{"status", argument}, discoveryTimeout)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -36,30 +36,30 @@ i=0
 while [ "$i" -lt 5000 ]; do printf x >&2; i=$((i + 1)); done
 exit 23
 `)
-	_, err := Run(context.Background(), executable, t.TempDir(), []string{"fetch"}, 5*time.Second)
+	_, err := run(context.Background(), executable, t.TempDir(), []string{"fetch"}, 5*time.Second)
 	if err == nil {
-		t.Fatal("Run error = nil, want command error")
+		t.Fatal("run error = nil, want command error")
 	}
-	var commandError *CommandError
-	if !errors.As(err, &commandError) {
-		t.Fatalf("error type = %T, want *CommandError", err)
+	var cmdErr *commandError
+	if !errors.As(err, &cmdErr) {
+		t.Fatalf("error type = %T, want *commandError", err)
 	}
-	if commandError.ExitStatus != 23 {
-		t.Fatalf("exit status = %d, want 23", commandError.ExitStatus)
+	if cmdErr.ExitStatus != 23 {
+		t.Fatalf("exit status = %d, want 23", cmdErr.ExitStatus)
 	}
 	for _, secret := range []string{"token:secret", "query-secret", "plain-secret"} {
-		if strings.Contains(commandError.Stderr, secret) {
-			t.Fatalf("stderr contains credential %q: %q", secret, commandError.Stderr)
+		if strings.Contains(cmdErr.Stderr, secret) {
+			t.Fatalf("stderr contains credential %q: %q", secret, cmdErr.Stderr)
 		}
 	}
-	if strings.ContainsRune(commandError.Stderr, '\x1b') || strings.ContainsRune(commandError.Stderr, '\n') {
-		t.Fatalf("stderr contains unsanitized control characters: %q", commandError.Stderr)
+	if strings.ContainsRune(cmdErr.Stderr, '\x1b') || strings.ContainsRune(cmdErr.Stderr, '\n') {
+		t.Fatalf("stderr contains unsanitized control characters: %q", cmdErr.Stderr)
 	}
-	if len(commandError.Stderr) > MaxStderrBytes+32 {
-		t.Fatalf("stderr length = %d, want bounded output", len(commandError.Stderr))
+	if len(cmdErr.Stderr) > maxStderrBytes+32 {
+		t.Fatalf("stderr length = %d, want bounded output", len(cmdErr.Stderr))
 	}
-	if !strings.HasSuffix(commandError.Stderr, "…") {
-		t.Fatalf("stderr = %q, want truncation marker", commandError.Stderr)
+	if !strings.HasSuffix(cmdErr.Stderr, "…") {
+		t.Fatalf("stderr = %q, want truncation marker", cmdErr.Stderr)
 	}
 }
 
@@ -71,7 +71,7 @@ printf '%s|%s|%s' "${GIT_DIR-unset}" "${GIT_WORK_TREE-unset}" "${GIT_INDEX_FILE-
 	t.Setenv("GIT_WORK_TREE", "/wrong/worktree")
 	t.Setenv("GIT_INDEX_FILE", "/wrong/index")
 
-	output, err := Run(context.Background(), executable, t.TempDir(), []string{"status"}, DiscoveryTimeout)
+	output, err := run(context.Background(), executable, t.TempDir(), []string{"status"}, discoveryTimeout)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestRunAppliesTimeout(t *testing.T) {
 while :; do :; done
 `)
 	started := time.Now()
-	_, err := Run(context.Background(), executable, t.TempDir(), []string{"rev-parse"}, 30*time.Millisecond)
+	_, err := run(context.Background(), executable, t.TempDir(), []string{"rev-parse"}, 30*time.Millisecond)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("error = %v, want context deadline exceeded", err)
 	}
@@ -104,7 +104,7 @@ func TestRunTimeoutClosesInheritedPipes(t *testing.T) {
 while :; do :; done
 `)
 	started := time.Now()
-	_, err := Run(context.Background(), executable, t.TempDir(), []string{"status"}, 30*time.Millisecond)
+	_, err := run(context.Background(), executable, t.TempDir(), []string{"status"}, 30*time.Millisecond)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("error = %v, want context deadline exceeded", err)
 	}
