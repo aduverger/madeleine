@@ -91,6 +91,25 @@ func TestObserveTurnPublishListAndMultiRepoWorkspace(t *testing.T) {
 		t.Fatalf("expected auto-appended commit entry for repoA, got %#v", pending[0].Entries[3])
 	}
 
+	// Auto-appended commit subjects are FTS5-searchable, and callers cannot submit commit entries directly.
+	commitSearch, err := service.GetTranscript(ctx, TranscriptRequest{
+		EpisodeID: first.Episode.ID,
+		Query:     "change b",
+	})
+	if err != nil || len(commitSearch.Entries) == 0 || commitSearch.Entries[len(commitSearch.Entries)-1].Kind != TranscriptEntryCommit {
+		t.Fatalf("commit subject FTS search = (%#v, %v)", commitSearch, err)
+	}
+	if _, err := service.RecordCheckpoint(ctx, RecordCheckpointRequest{
+		ConversationKey: req.ConversationKey,
+		Slice: &TurnSlice{
+			BoundaryCursor: "bad-commit-entry",
+			Entries:        []TranscriptEntryInput{{Kind: TranscriptEntryCommit, Text: "manual commit"}},
+			Files:          []EpisodeFileInput{{RepositoryRoot: repoA, Path: "a.go"}},
+		},
+	}); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("commit entry input error = %v, want ErrInvalidState", err)
+	}
+
 	// Validation errors on publish.
 	if _, err := service.PublishEpisodeSummary(
 		ctx, first.Episode.ID, strings.Repeat("a", maxL1Characters+1), "Valid L2",

@@ -178,11 +178,15 @@ func TestEveryRPCv3Method(t *testing.T) {
 
 func TestPublishInvalidRawResponseMapsToInvalidState(t *testing.T) {
 	home := t.TempDir()
-	req := `{"protocol_version":3,"params":{"episode_id":"ep-1","raw_response":"not json"}}`
-	var output, diagnostics bytes.Buffer
-	outcome := Run(context.Background(), "episode.publish", strings.NewReader(req), &output, &diagnostics, home)
-	if outcome != OutcomeOperationFailure || !strings.Contains(output.String(), `"code":"invalid_state"`) {
-		t.Fatalf("outcome = %d, stdout = %q, stderr = %q", outcome, output.String(), diagnostics.String())
+	for _, req := range []string{
+		`{"protocol_version":3,"params":{"episode_id":"ep-1","raw_response":"not json"}}`,
+		`{"protocol_version":3,"params":{"episode_id":"ep-1","raw_response":"{\"l1\":\"a\",\"l2\":\"b\"}","l1":"a","l2":"b"}}`,
+	} {
+		var output, diagnostics bytes.Buffer
+		outcome := Run(context.Background(), "episode.publish", strings.NewReader(req), &output, &diagnostics, home)
+		if outcome != OutcomeOperationFailure || !strings.Contains(output.String(), `"code":"invalid_state"`) {
+			t.Fatalf("req=%s outcome = %d, stdout = %q, stderr = %q", req, outcome, output.String(), diagnostics.String())
+		}
 	}
 }
 

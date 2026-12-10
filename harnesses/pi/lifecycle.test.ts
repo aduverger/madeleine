@@ -507,6 +507,46 @@ describe("MadeleineLifecycle", () => {
         isError: false,
       });
       expect(directAfter).toBeUndefined();
+
+      // After compaction resets dedup, concurrent nested reads overlapping on ep-shared deduplicate at flush.
+      await emit("session_compact", {
+        type: "session_compact",
+        compactionEntry: { id: "cmp-2", parentId: null, firstKeptEntryId: "none" },
+        fromExtension: false,
+        reason: "manual",
+        willRetry: false,
+      });
+      await Promise.all([
+        emit("tool_result", {
+          type: "tool_result",
+          toolCallId: "cm-2/1",
+          parentToolCallId: "cm-2",
+          toolName: "read",
+          input: { path: "a.ts" },
+          content: [{ type: "text", text: "raw a" }],
+          isError: false,
+        }),
+        emit("tool_result", {
+          type: "tool_result",
+          toolCallId: "cm-2/2",
+          parentToolCallId: "cm-2",
+          toolName: "read",
+          input: { path: "b.ts" },
+          content: [{ type: "text", text: "raw b" }],
+          isError: false,
+        }),
+      ]);
+      const concurrentOuter = await emit("tool_result", {
+        type: "tool_result",
+        toolCallId: "cm-2",
+        toolName: "codemode",
+        input: { code: "return 'ok';" },
+        content: [{ type: "text", text: "ok" }],
+        isError: false,
+      });
+      const concurrentInjected = concurrentOuter?.content[1]?.text ?? "";
+      expect(concurrentInjected.match(/ep-shared/g)).toHaveLength(1);
+      expect(concurrentInjected).toContain("ep-only-b");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

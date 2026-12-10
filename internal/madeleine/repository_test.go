@@ -9,17 +9,17 @@ import (
 	"testing"
 )
 
-func TestRepositoryLinkedWorktreeAndCache(t *testing.T) {
+func TestLinkedWorktreeSharesRepositoryHistory(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	mainRoot := t.TempDir()
-	git(t, mainRoot, "init")
-	if err := os.WriteFile(filepath.Join(mainRoot, "README.md"), []byte("initial\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, mainRoot, "add", "README.md")
-	git(t, mainRoot, "-c", "user.name=Madeleine Test", "-c", "user.email=test@example.com", "commit", "-m", "initial")
+	mainRoot := newTestGitRepository(t, "")
+	writeRepoFile(t, mainRoot, "README.md", "initial\n")
+	baseSHA := commitRepo(t, mainRoot, "initial", "2026-01-01T00:00:00Z")
+
+	writeRepoFile(t, mainRoot, "README.md", "updated\n")
+	commitSHA := commitRepo(t, mainRoot, "feat: update readme", "2026-01-02T00:00:00Z")
+	setOriginHead(t, mainRoot, "main", commitSHA)
 
 	linkedRoot := filepath.Join(t.TempDir(), "linked worktree")
 	git(t, mainRoot, "worktree", "add", "-b", "linked-test", linkedRoot)
@@ -30,22 +30,37 @@ func TestRepositoryLinkedWorktreeAndCache(t *testing.T) {
 	}
 	defer service.Close()
 
-	mainRepo, err := service.resolveRepository(ctx, mainRoot, "")
-	if err != nil {
-		t.Fatalf("resolve main worktree: %v", err)
-	}
-	linkedRepo, err := service.resolveRepository(ctx, "", filepath.Join(linkedRoot, "README.md"))
-	if err != nil {
-		t.Fatalf("resolve linked worktree: %v", err)
-	}
-	if mainRepo.id == "" || mainRepo.id != linkedRepo.id {
-		t.Fatalf("linked worktree resolved to different repo ID: main=%q linked=%q", mainRepo.id, linkedRepo.id)
-	}
-	if mainRepo.worktreeRoot == linkedRepo.worktreeRoot {
-		t.Fatalf("worktree roots unexpectedly equal: %q", mainRepo.worktreeRoot)
+	created, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: ConversationKey{Harness: HarnessPi, ExternalID: "conv-wt"},
+		Worktrees:       []TurnWorktree{{RepositoryRoot: mainRoot, PreviousHead: baseSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "b1",
+			Entries:        sampleEntries("Updated README in main worktree."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: mainRoot, Path: "README.md"}},
+		},
+	})
+	if err != nil || !created.Created {
+		t.Fatalf("ObserveTurn = (%#v, %v)", created, err)
 	}
 
-	if _, err := service.resolveRepository(ctx, t.TempDir(), ""); !errors.Is(err, ErrNotGitRepository) {
+	// Reading README.md from the linked worktree (without passing RepositoryRoot) sees the same repository history.
+	fc, err := service.ContextForPath(ctx, ContextRequest{
+		Path: filepath.Join(linkedRoot, "README.md"),
+	})
+	if err != nil {
+		t.Fatalf("ContextForPath from linked worktree: %v", err)
+	}
+	if len(fc.Episodes) != 1 || fc.Episodes[0].EpisodeID != created.Episode.ID {
+		t.Fatalf("linked worktree context = %#v, want episode %s", fc, created.Episode.ID)
+	}
+
+	outsideFile := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outsideFile, []byte("plain\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ContextForPath(ctx, ContextRequest{
+		Path: outsideFile,
+	}); !errors.Is(err, ErrNotGitRepository) {
 		t.Fatalf("outside git error = %v, want ErrNotGitRepository", err)
 	}
 }
