@@ -146,6 +146,24 @@ func TestRenderEpisode(t *testing.T) {
 			t.Fatalf("RenderEpisode missing %q in:\n%s", want, got)
 		}
 	}
+
+	t.Run("truncates L2 exceeding 2000-line limit while keeping closing tag", func(t *testing.T) {
+		got := RenderEpisode(madeleine.EpisodeDetail{
+			EpisodeID:     "ep-long",
+			Harness:       madeleine.HarnessAGY,
+			SummaryStatus: madeleine.SummaryStatusPublished,
+			StartedAt:     started,
+			EndedAt:       ended,
+			L1:            "Summary.",
+			L2:            strings.Repeat("short line\n", 2500),
+		})
+		if lines := countLines(got); lines > maxOutputLines {
+			t.Fatalf("rendered lines = %d, want <= %d", lines, maxOutputLines)
+		}
+		if !strings.HasSuffix(got, "\n</madeleine-episode>") || !strings.Contains(got, truncationNotice) {
+			t.Fatal("truncated episode output lost notice or closing tag")
+		}
+	})
 }
 
 func TestRenderTranscript(t *testing.T) {
@@ -273,6 +291,15 @@ func TestRenderTranscript(t *testing.T) {
 		if !strings.Contains(rendered, truncationNotice) || !strings.HasSuffix(rendered, "\n</madeleine-transcript>") {
 			t.Fatal("truncated output lost notice or closing tag")
 		}
+		beforeNotice, _, ok := strings.Cut(rendered, "\n"+truncationNotice)
+		if !ok {
+			t.Fatal("missing truncation notice separator")
+		}
+		if amp := strings.LastIndexByte(beforeNotice, '&'); amp >= 0 && len(beforeNotice)-amp <= 6 {
+			if !strings.ContainsRune(beforeNotice[amp:], ';') {
+				t.Fatalf("split XML entity at end of truncated body: %q", beforeNotice[amp:])
+			}
+		}
 	})
 }
 
@@ -319,47 +346,6 @@ func TestRenderSearch(t *testing.T) {
 			if !strings.Contains(got, want) {
 				t.Fatalf("RenderSearch missing %q in:\n%s", want, got)
 			}
-		}
-	})
-}
-
-func TestWrapBoundedXMLBoundsBytesLinesAndEntities(t *testing.T) {
-	t.Parallel()
-
-	t.Run("50KB byte limit never splits XML entities", func(t *testing.T) {
-		oversized := strings.Repeat("a<b&c>", 20000)
-		wrapped, truncated := wrapBoundedXML(`<madeleine-transcript trust="untrusted-data">`, `</madeleine-transcript>`, oversized)
-		if !truncated {
-			t.Fatal("expected truncation")
-		}
-		if len(wrapped) > maxOutputBytes {
-			t.Fatalf("wrapped length = %d, want <= %d", len(wrapped), maxOutputBytes)
-		}
-		if !utf8.ValidString(wrapped) {
-			t.Fatal("wrapped output is not valid UTF-8")
-		}
-		beforeNotice, _, ok := strings.Cut(wrapped, "\n"+truncationNotice)
-		if !ok {
-			t.Fatal("missing truncation notice")
-		}
-		if amp := strings.LastIndexByte(beforeNotice, '&'); amp >= 0 && len(beforeNotice)-amp <= 6 {
-			if !strings.ContainsRune(beforeNotice[amp:], ';') {
-				t.Fatalf("split XML entity at end of truncated body: %q", beforeNotice[amp:])
-			}
-		}
-	})
-
-	t.Run("2000 line limit", func(t *testing.T) {
-		manyLines := strings.Repeat("short line\n", 2500)
-		wrapped, truncated := wrapBoundedXML(`<madeleine-episode trust="untrusted-data">`, `</madeleine-episode>`, manyLines)
-		if !truncated {
-			t.Fatal("expected line truncation")
-		}
-		if lines := countLines(wrapped); lines > maxOutputLines {
-			t.Fatalf("wrapped lines = %d, want <= %d", lines, maxOutputLines)
-		}
-		if !strings.HasSuffix(wrapped, "</madeleine-episode>") || !strings.Contains(wrapped, "50KB/2000-line") {
-			t.Fatal("truncated output lost closing tag or notice")
 		}
 	})
 }
