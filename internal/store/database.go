@@ -21,6 +21,8 @@ const (
 	maxOpenConnections = 4
 )
 
+var ErrBusy = errors.New("database is busy")
+
 type DB struct {
 	db        *sql.DB
 	closeOnce sync.Once
@@ -43,15 +45,15 @@ func Open(ctx context.Context, configuredHome string) (*DB, error) {
 	}
 	if err := enableWAL(ctx, db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("enable store WAL %q: %w", home, err)
+		return nil, fmt.Errorf("enable store WAL %q: %w", home, wrapSQLiteError(err))
 	}
 	if err := verifyConnectionSettings(ctx, db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("verify store settings %q: %w", home, err)
+		return nil, fmt.Errorf("verify store settings %q: %w", home, wrapSQLiteError(err))
 	}
 	if err := migrate(ctx, db, embeddedMigrations); err != nil {
 		_ = db.Close()
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	return &DB{db: db}, nil
 }
@@ -66,15 +68,16 @@ func (db *DB) Close() error {
 func (db *DB) WithTransaction(ctx context.Context, operation func(*Tx) error) error {
 	transaction, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return wrapSQLiteError(err)
 	}
 	if err := operation(&Tx{tx: transaction}); err != nil {
+		err = wrapSQLiteError(err)
 		if rollbackErr := transaction.Rollback(); rollbackErr != nil {
-			return errors.Join(err, rollbackErr)
+			return errors.Join(err, wrapSQLiteError(rollbackErr))
 		}
 		return err
 	}
-	return transaction.Commit()
+	return wrapSQLiteError(transaction.Commit())
 }
 
 func CheckHomeAccess(configuredHome string) error {
@@ -183,6 +186,16 @@ func enableWAL(ctx context.Context, db *sql.DB) error {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+func wrapSQLiteError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if isSQLiteContention(err) && !errors.Is(err, ErrBusy) {
+		return errors.Join(ErrBusy, err)
+	}
+	return err
 }
 
 func isSQLiteContention(err error) bool {

@@ -89,7 +89,7 @@ func findConversation(ctx context.Context, q rowQuerier, harness, externalID str
 		return ConversationRecord{}, false, nil
 	}
 	if err != nil {
-		return ConversationRecord{}, false, err
+		return ConversationRecord{}, false, wrapSQLiteError(err)
 	}
 	record.CreatedAt, err = parseTimestamp(createdAtText)
 	if err != nil {

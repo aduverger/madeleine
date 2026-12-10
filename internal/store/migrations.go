@@ -155,7 +155,7 @@ func (db *DB) SchemaVersion(ctx context.Context) (int, error) {
 	var version int
 	if err := db.db.QueryRowContext(ctx,
 		"SELECT COALESCE(MAX(version), 0) FROM schema_migrations").Scan(&version); err != nil {
-		return 0, err
+		return 0, wrapSQLiteError(err)
 	}
 	return version, nil
 }

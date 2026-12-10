@@ -124,7 +124,7 @@ func (db *DB) ListConversationBoundaries(ctx context.Context, harness, externalI
 		harness, externalID,
 	)
 	if err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	defer rows.Close()
 
@@ -132,11 +132,11 @@ func (db *DB) ListConversationBoundaries(ctx context.Context, harness, externalI
 	for rows.Next() {
 		var cursor string
 		if err := rows.Scan(&cursor); err != nil {
-			return nil, err
+			return nil, wrapSQLiteError(err)
 		}
 		cursors = append(cursors, cursor)
 	}
-	return cursors, rows.Err()
+	return cursors, wrapSQLiteError(rows.Err())
 }
 
 func (tx *Tx) FindUncommittedEpisodesForPaths(
@@ -304,7 +304,7 @@ func (db *DB) ListPendingEpisodes(ctx context.Context, limit int) ([]PendingEpis
 		limit,
 	)
 	if err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	defer rows.Close()
 
@@ -312,12 +312,12 @@ func (db *DB) ListPendingEpisodes(ctx context.Context, limit int) ([]PendingEpis
 	for rows.Next() {
 		record, err := scanEpisodeRow(rows)
 		if err != nil {
-			return nil, err
+			return nil, wrapSQLiteError(err)
 		}
 		episodes = append(episodes, record)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	if len(episodes) == 0 {
 		return []PendingEpisodeRecord{}, nil
@@ -373,7 +373,7 @@ func (db *DB) StatusSummary(ctx context.Context) (StatusSummaryRecord, error) {
 		&summary.LandedCommits,
 		&summary.UnlandedCommits,
 	)
-	return summary, err
+	return summary, wrapSQLiteError(err)
 }
 
 func loadEpisodeByQuery(ctx context.Context, q querier, query string, args ...any) (EpisodeRecord, bool, error) {
@@ -384,17 +384,17 @@ func loadEpisodeByQuery(ctx context.Context, q querier, query string, args ...an
 
 	files, err := loadEpisodeFilesBatch(ctx, q, []string{record.ID})
 	if err != nil {
-		return EpisodeRecord{}, false, err
+		return EpisodeRecord{}, false, wrapSQLiteError(err)
 	}
 	commits, err := loadEpisodeCommitsBatch(ctx, q, []string{record.ID})
 	if err != nil {
-		return EpisodeRecord{}, false, err
+		return EpisodeRecord{}, false, wrapSQLiteError(err)
 	}
 	if err := q.QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM episode_entries WHERE episode_id = ?",
 		record.ID,
 	).Scan(&record.EntryCount); err != nil {
-		return EpisodeRecord{}, false, err
+		return EpisodeRecord{}, false, wrapSQLiteError(err)
 	}
 	record.Files = files[record.ID]
 	record.Commits = commits[record.ID]
@@ -411,7 +411,7 @@ func scanSingleEpisode(row *sql.Row) (EpisodeRecord, bool, error) {
 		return EpisodeRecord{}, false, nil
 	}
 	if err != nil {
-		return EpisodeRecord{}, false, err
+		return EpisodeRecord{}, false, wrapSQLiteError(err)
 	}
 	return record, true, nil
 }
@@ -472,7 +472,7 @@ func loadEpisodeFilesBatch(ctx context.Context, q querier, episodeIDs []string) 
 		ORDER BY repository_id ASC, path ASC`
 	rows, err := q.QueryContext(ctx, query, args...) //nolint:gosec // placeholders are static question marks
 	if err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	defer rows.Close()
 
@@ -482,12 +482,12 @@ func loadEpisodeFilesBatch(ctx context.Context, q querier, episodeIDs []string) 
 			landed int
 		)
 		if err := rows.Scan(&file.EpisodeID, &file.RepositoryID, &file.Path, &file.BaseSHA, &landed); err != nil {
-			return nil, err
+			return nil, wrapSQLiteError(err)
 		}
 		file.Landed = landed == 1
 		result[file.EpisodeID] = append(result[file.EpisodeID], file)
 	}
-	return result, rows.Err()
+	return result, wrapSQLiteError(rows.Err())
 }
 
 func loadEpisodeCommitsBatch(ctx context.Context, q querier, episodeIDs []string) (map[string][]EpisodeCommitRecord, error) {
@@ -531,7 +531,7 @@ func loadEpisodeEntriesBatch(ctx context.Context, q querier, episodeIDs []string
 		ORDER BY episode_id ASC, position ASC`
 	rows, err := q.QueryContext(ctx, query, args...) //nolint:gosec // placeholders are static question marks
 	if err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	defer rows.Close()
 
@@ -541,17 +541,17 @@ func loadEpisodeEntriesBatch(ctx context.Context, q querier, episodeIDs []string
 			entry     EpisodeEntryRecord
 		)
 		if err := rows.Scan(&episodeID, &entry.Position, &entry.Kind, &entry.Text, &entry.MetaJSON); err != nil {
-			return nil, err
+			return nil, wrapSQLiteError(err)
 		}
 		result[episodeID] = append(result[episodeID], entry)
 	}
-	return result, rows.Err()
+	return result, wrapSQLiteError(rows.Err())
 }
 
 func queryEpisodeCommits(ctx context.Context, q querier, query string, args ...any) ([]EpisodeCommitRecord, error) {
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	defer rows.Close()
 
@@ -568,7 +568,7 @@ func queryEpisodeCommits(ctx context.Context, q querier, query string, args ...a
 			&commit.CurrentSHA, &commit.PatchID, &commit.AuthorEmail, &commit.AuthorDate,
 			&commit.Subject, &commit.Branch, &landedSHA, &lastCheckedAt, &observedAt,
 		); err != nil {
-			return nil, err
+			return nil, wrapSQLiteError(err)
 		}
 		commit.LandedSHA = optionalString(landedSHA)
 		var parseErr error
@@ -582,5 +582,5 @@ func queryEpisodeCommits(ctx context.Context, q querier, query string, args ...a
 		}
 		commits = append(commits, commit)
 	}
-	return commits, rows.Err()
+	return commits, wrapSQLiteError(rows.Err())
 }

@@ -8,6 +8,7 @@ formatters:
 linters:
   default: standard
   enable:
+    - depguard
     - errorlint
     - gosec
     - modernize
@@ -17,6 +18,122 @@ linters:
     - sqlclosecheck
     - unparam
   settings:
+    depguard:
+      rules:
+        repopath-leaf:
+          files:
+            - "**/internal/repopath/*.go"
+            - "!$test"
+          deny:
+            - pkg: "github.com/aduverger/madeleine/internal"
+              desc: "repopath is a leaf package and must not import other internal packages"
+            - pkg: "os/exec"
+              desc: "repopath must not execute subprocesses"
+        gitcmd-leaf:
+          files:
+            - "**/internal/gitcmd/*.go"
+            - "!$test"
+          deny:
+            - pkg: "github.com/aduverger/madeleine/internal"
+              desc: "gitcmd is a leaf package and must not import other internal packages"
+        store-leaf:
+          files:
+            - "**/internal/store/*.go"
+            - "!$test"
+          deny:
+            - pkg: "github.com/aduverger/madeleine/internal"
+              desc: "store is a leaf package and must not import other internal packages"
+            - pkg: "os/exec"
+              desc: "store must not execute subprocesses"
+        madeleine-core:
+          files:
+            - "**/internal/madeleine/*.go"
+            - "!$test"
+          deny:
+            - pkg: "github.com/aduverger/madeleine/internal/rpc"
+              desc: "core domain must not import delivery adapters"
+            - pkg: "github.com/aduverger/madeleine/internal/mcp"
+              desc: "core domain must not import delivery adapters"
+            - pkg: "github.com/aduverger/madeleine/internal/cli"
+              desc: "core domain must not import CLI"
+            - pkg: "github.com/aduverger/madeleine/internal/harness"
+              desc: "core domain must not import harness adapters"
+            - pkg: "modernc.org/sqlite"
+              desc: "SQLite driver details belong strictly inside internal/store"
+            - pkg: "os/exec"
+              desc: "external binaries must run through internal/gitcmd"
+        rpc-adapter:
+          files:
+            - "**/internal/rpc/*.go"
+            - "!$test"
+          deny:
+            - pkg: "github.com/aduverger/madeleine/internal/store"
+              desc: "rpc must talk only through internal/madeleine"
+            - pkg: "github.com/aduverger/madeleine/internal/gitcmd"
+              desc: "rpc must talk only through internal/madeleine"
+            - pkg: "github.com/aduverger/madeleine/internal/repopath"
+              desc: "rpc must talk only through internal/madeleine"
+            - pkg: "github.com/aduverger/madeleine/internal/mcp"
+              desc: "delivery adapters must stay mutually isolated"
+            - pkg: "github.com/aduverger/madeleine/internal/cli"
+              desc: "rpc must not import cli"
+            - pkg: "github.com/aduverger/madeleine/internal/harness"
+              desc: "delivery adapters must stay mutually isolated"
+            - pkg: "modernc.org/sqlite"
+              desc: "SQLite driver details belong strictly inside internal/store"
+            - pkg: "os/exec"
+              desc: "rpc must not execute subprocesses"
+        mcp-adapter:
+          files:
+            - "**/internal/mcp/*.go"
+            - "!$test"
+          deny:
+            - pkg: "github.com/aduverger/madeleine/internal/store"
+              desc: "mcp must talk only through internal/madeleine"
+            - pkg: "github.com/aduverger/madeleine/internal/gitcmd"
+              desc: "mcp must talk only through internal/madeleine"
+            - pkg: "github.com/aduverger/madeleine/internal/repopath"
+              desc: "mcp must talk only through internal/madeleine"
+            - pkg: "github.com/aduverger/madeleine/internal/rpc"
+              desc: "delivery adapters must stay mutually isolated"
+            - pkg: "github.com/aduverger/madeleine/internal/cli"
+              desc: "mcp must not import cli"
+            - pkg: "github.com/aduverger/madeleine/internal/harness"
+              desc: "delivery adapters must stay mutually isolated"
+            - pkg: "modernc.org/sqlite"
+              desc: "SQLite driver details belong strictly inside internal/store"
+            - pkg: "os/exec"
+              desc: "mcp must not execute subprocesses"
+        agy-harness:
+          files:
+            - "**/internal/harness/agy/*.go"
+            - "!$test"
+          deny:
+            - pkg: "github.com/aduverger/madeleine/internal/store"
+              desc: "harness adapters must talk only through internal/madeleine"
+            - pkg: "github.com/aduverger/madeleine/internal/repopath"
+              desc: "path normalization belongs inside internal/madeleine"
+            - pkg: "github.com/aduverger/madeleine/internal/rpc"
+              desc: "harness adapters must not import rpc"
+            - pkg: "github.com/aduverger/madeleine/internal/mcp"
+              desc: "harness adapters must not import mcp"
+            - pkg: "github.com/aduverger/madeleine/internal/cli"
+              desc: "harness adapters must not import cli"
+            - pkg: "modernc.org/sqlite"
+              desc: "SQLite driver details belong strictly inside internal/store"
+        cli-entrypoint:
+          files:
+            - "**/internal/cli/*.go"
+            - "!$test"
+          deny:
+            - pkg: "github.com/aduverger/madeleine/internal/store"
+              desc: "cli must talk only through internal/madeleine"
+            - pkg: "github.com/aduverger/madeleine/internal/repopath"
+              desc: "cli must not bypass internal/madeleine"
+            - pkg: "modernc.org/sqlite"
+              desc: "SQLite driver details belong strictly inside internal/store"
+            - pkg: "os/exec"
+              desc: "cli must not execute subprocesses directly"
     gosec:
       excludes:
         - G304

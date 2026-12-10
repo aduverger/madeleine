@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -82,4 +83,18 @@ func rpcExitCode(outcome rpc.Outcome) int {
 func invalidInvocation(diagnostics io.Writer, message string) int {
 	fmt.Fprintf(diagnostics, "madeleine: %s\n", message)
 	return exitInvalidInvocation
+}
+
+func writeJSONEnvelope(output io.Writer, result any) error {
+	encoder := json.NewEncoder(output)
+	encoder.SetEscapeHTML(false)
+	return encoder.Encode(struct {
+		ProtocolVersion int  `json:"protocol_version"`
+		OK              bool `json:"ok"`
+		Result          any  `json:"result,omitempty"`
+	}{
+		ProtocolVersion: rpc.ProtocolVersion,
+		OK:              true,
+		Result:          result,
+	})
 }

@@ -28,7 +28,7 @@ func (db *DB) RepositoryAliases(ctx context.Context, repositoryIDs []string) ([]
 		placeholders(len(repositoryIDs)) + ") ORDER BY repository_id, kind, created_at ASC"
 	rows, err := db.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	defer rows.Close()
 
@@ -36,11 +36,11 @@ func (db *DB) RepositoryAliases(ctx context.Context, repositoryIDs []string) ([]
 	for rows.Next() {
 		var record RepositoryAliasRecord
 		if err := rows.Scan(&record.RepositoryID, &record.Kind, &record.Value); err != nil {
-			return nil, err
+			return nil, wrapSQLiteError(err)
 		}
 		records = append(records, record)
 	}
-	return records, rows.Err()
+	return records, wrapSQLiteError(rows.Err())
 }
 
 func (tx *Tx) InsertRepository(ctx context.Context, record RepositoryRecord, createdAt time.Time) error {
@@ -74,7 +74,7 @@ func findRepositoryIDByAlias(ctx context.Context, q rowQuerier, kind, value stri
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", false, wrapSQLiteError(err)
 	}
 	return repositoryID, true, nil
 }

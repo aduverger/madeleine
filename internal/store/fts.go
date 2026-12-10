@@ -26,7 +26,7 @@ func (db *DB) PageEpisodeEntries(
 		episodeID, offset, limit,
 	)
 	if err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	defer rows.Close()
 
@@ -34,11 +34,11 @@ func (db *DB) PageEpisodeEntries(
 	for rows.Next() {
 		var entry EpisodeEntryRecord
 		if err := rows.Scan(&entry.Position, &entry.Kind, &entry.Text, &entry.MetaJSON); err != nil {
-			return nil, err
+			return nil, wrapSQLiteError(err)
 		}
 		entries = append(entries, entry)
 	}
-	return entries, rows.Err()
+	return entries, wrapSQLiteError(rows.Err())
 }
 
 func (db *DB) SearchEpisodeEntriesFTS(
@@ -62,7 +62,7 @@ func (db *DB) SearchEpisodeEntriesFTS(
 		ftsQuery, episodeID, maxMatches,
 	)
 	if err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	defer rows.Close()
 
@@ -70,12 +70,12 @@ func (db *DB) SearchEpisodeEntriesFTS(
 	for rows.Next() {
 		var pos int
 		if err := rows.Scan(&pos); err != nil {
-			return nil, err
+			return nil, wrapSQLiteError(err)
 		}
 		matchedPositions[pos] = true
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	if len(matchedPositions) == 0 {
 		return []EpisodeEntryRecord{}, nil
@@ -116,7 +116,7 @@ func (db *DB) SearchEligibleEpisodesFTS(
 		LIMIT ?`
 	rows, err := db.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	defer rows.Close()
 
@@ -128,7 +128,7 @@ func (db *DB) SearchEligibleEpisodesFTS(
 			position  int
 		)
 		if err := rows.Scan(&episodeID, &position); err != nil {
-			return nil, err
+			return nil, wrapSQLiteError(err)
 		}
 		positions, exists := matchedByEpisode[episodeID]
 		if !exists {
@@ -139,7 +139,7 @@ func (db *DB) SearchEligibleEpisodesFTS(
 		positions[position] = true
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 
 	hits := make([]EpisodeSearchHitRecord, 0, len(orderedEpisodeIDs))
@@ -190,7 +190,7 @@ func (db *DB) loadEntriesWithNeighbors(
 		ORDER BY position ASC`
 	rows, err := db.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, wrapSQLiteError(err)
 	}
 	defer rows.Close()
 
@@ -198,12 +198,12 @@ func (db *DB) loadEntriesWithNeighbors(
 	for rows.Next() {
 		var entry EpisodeEntryRecord
 		if err := rows.Scan(&entry.Position, &entry.Kind, &entry.Text, &entry.MetaJSON); err != nil {
-			return nil, err
+			return nil, wrapSQLiteError(err)
 		}
 		entry.Matched = matchedPositions[entry.Position]
 		entries = append(entries, entry)
 	}
-	return entries, rows.Err()
+	return entries, wrapSQLiteError(rows.Err())
 }
 
 // BuildFTSQuery turns an arbitrary query string into a safe FTS5 MATCH expression

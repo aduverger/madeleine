@@ -7,7 +7,6 @@ import (
 	"io"
 
 	"github.com/aduverger/madeleine/internal/madeleine"
-	"github.com/aduverger/madeleine/internal/rpc"
 )
 
 func runStatus(
@@ -48,7 +47,7 @@ func runStatus(
 
 	var writeErr error
 	if *jsonOutput {
-		writeErr = rpc.WriteSuccessResponse(output, summary)
+		writeErr = writeJSONEnvelope(output, summary)
 	} else {
 		_, writeErr = fmt.Fprintf(
 			output,

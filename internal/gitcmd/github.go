@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	GitHubTimeout    = 5 * time.Second
+	githubTimeout    = 5 * time.Second
 	maxGitHubBytes   = 2 * 1024 * 1024
 	maxClosedPRCheck = 5
 )
@@ -162,7 +162,7 @@ func prContainsCommitFingerprint(
 }
 
 func runGitHubAPI(ctx context.Context, worktree, endpoint string) ([]byte, error) {
-	commandCtx, cancel := context.WithTimeout(ctx, GitHubTimeout)
+	commandCtx, cancel := context.WithTimeout(ctx, githubTimeout)
 	defer cancel()
 
 	command := exec.CommandContext(
@@ -179,7 +179,7 @@ func runGitHubAPI(ctx context.Context, worktree, endpoint string) ([]byte, error
 	command.WaitDelay = commandWaitDelay
 
 	stdout := &limitedBuffer{limit: maxGitHubBytes}
-	stderr := &limitedBuffer{limit: MaxStderrBytes}
+	stderr := &limitedBuffer{limit: maxStderrBytes}
 	command.Stdout = stdout
 	command.Stderr = stderr
 
@@ -193,7 +193,7 @@ func runGitHubAPI(ctx context.Context, worktree, endpoint string) ([]byte, error
 		if errors.As(err, &exitError) && commandCtx.Err() == nil {
 			exitStatus = exitError.ExitCode()
 		}
-		return nil, &CommandError{
+		return nil, &commandError{
 			Operation:  "gh-api",
 			ExitStatus: exitStatus,
 			Stderr:     sanitizeStderr(stderr.buffer.Bytes(), stderr.truncated),
