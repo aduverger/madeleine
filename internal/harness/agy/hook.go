@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aduverger/madeleine/internal/format"
 	"github.com/aduverger/madeleine/internal/gitcmd"
 	"github.com/aduverger/madeleine/internal/madeleine"
 )
@@ -256,7 +257,7 @@ func handleReadToolUse(
 		return
 	}
 
-	state.PendingInjections = append(state.PendingInjections, PendingInjection{
+	state.PendingInjections = append(state.PendingInjections, madeleine.FileContext{
 		Path:     fc.Path,
 		Episodes: unseen,
 	})
@@ -266,7 +267,7 @@ func handlePostInvocation(state *ConversationState) hookResponse {
 	if len(state.PendingInjections) == 0 {
 		return hookResponse{}
 	}
-	rendered := RenderInjectedContext(state.PendingInjections)
+	rendered := format.RenderContext(state.PendingInjections)
 	state.PendingInjections = nil
 	if rendered == "" {
 		return hookResponse{}

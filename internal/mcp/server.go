@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/aduverger/madeleine/internal/format"
 	"github.com/aduverger/madeleine/internal/madeleine"
 )
 
@@ -193,7 +194,7 @@ func (s *Server) callEpisode(ctx context.Context, rawArgs json.RawMessage) toolC
 	if err != nil {
 		return toolError(friendlyToolError(err))
 	}
-	return toolText(renderEpisodeDetail(detail))
+	return toolText(format.RenderEpisode(detail))
 }
 
 func (s *Server) callTranscript(ctx context.Context, rawArgs json.RawMessage) toolCallResult {
@@ -217,7 +218,8 @@ func (s *Server) callTranscript(ctx context.Context, rawArgs json.RawMessage) to
 	if err != nil {
 		return toolError(friendlyToolError(err))
 	}
-	return toolText(renderTranscriptView(view))
+	rendered, _ := format.RenderTranscript(view)
+	return toolText(rendered)
 }
 
 func (s *Server) callSearch(ctx context.Context, rawArgs json.RawMessage) toolCallResult {
@@ -246,7 +248,7 @@ func (s *Server) callSearch(ctx context.Context, rawArgs json.RawMessage) toolCa
 	if err != nil {
 		return toolError(friendlyToolError(err))
 	}
-	return toolText(renderSearchPathResult(result))
+	return toolText(format.RenderSearch(result))
 }
 
 func toolDefinitions() []toolDefinition {

@@ -8,7 +8,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/aduverger/madeleine/internal/madeleine"
 )
@@ -339,20 +338,6 @@ esac
 		if err != nil || got.SummaryStatus != madeleine.SummaryStatusPublished {
 			t.Fatalf("episode %s status = %q (err=%v), want published", id, got.SummaryStatus, err)
 		}
-	}
-}
-
-func TestBoundSummaryEvidencePreservesValidUTF8(t *testing.T) {
-	input := strings.Repeat("é", 1000)
-	bounded := boundSummaryEvidence(input, 200)
-	if len(bounded) > 200 {
-		t.Fatalf("len(bounded) = %d, want <= 200", len(bounded))
-	}
-	if !utf8.ValidString(bounded) {
-		t.Fatal("bounded evidence is not valid UTF-8")
-	}
-	if !strings.Contains(bounded, "truncated") {
-		t.Fatalf("expected truncation marker, got %q", bounded)
 	}
 }
 

@@ -68,6 +68,16 @@ linters:
           deny:
             - pkg: "os/exec"
               desc: "external binaries must run through internal/gitcmd"
+        format-layer:
+          files:
+            - "**/internal/format/*.go"
+            - "!$test"
+          allow:
+            - "$gostd"
+            - "github.com/aduverger/madeleine/internal/madeleine"
+          deny:
+            - pkg: "os/exec"
+              desc: "format must not execute subprocesses"
         rpc-adapter:
           files:
             - "**/internal/rpc/*.go"
@@ -85,6 +95,7 @@ linters:
           allow:
             - "$gostd"
             - "github.com/aduverger/madeleine/internal/madeleine"
+            - "github.com/aduverger/madeleine/internal/format"
           deny:
             - pkg: "os/exec"
               desc: "mcp must not execute subprocesses"
@@ -95,6 +106,7 @@ linters:
           allow:
             - "$gostd"
             - "github.com/aduverger/madeleine/internal/madeleine"
+            - "github.com/aduverger/madeleine/internal/format"
             - "github.com/aduverger/madeleine/internal/gitcmd"
         cli-entrypoint:
           files:
