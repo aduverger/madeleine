@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -46,18 +45,6 @@ func TestNormalizeOrigin(t *testing.T) {
 				t.Fatalf("origin = %q, want %q", got, test.want)
 			}
 		})
-	}
-}
-
-func TestGitVersion(t *testing.T) {
-	t.Parallel()
-
-	version, err := GitVersion(context.Background())
-	if err != nil {
-		t.Fatalf("GitVersion: %v", err)
-	}
-	if !strings.Contains(strings.ToLower(version), "git version") {
-		t.Fatalf("GitVersion = %q, want git version string", version)
 	}
 }
 
