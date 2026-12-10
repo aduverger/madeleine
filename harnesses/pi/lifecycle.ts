@@ -305,34 +305,37 @@ export class MadeleineLifecycle {
     item: RenderedReadContext,
     signal: AbortSignal | undefined,
   ): Promise<string | undefined> {
-    const unseen = item.episodeIDs.filter((id) => !this.injectedEpisodeIDs.has(id));
-    if (unseen.length === 0) return undefined;
+    let episodeIDs = item.episodeIDs;
+    let rendered = item.rendered;
 
-    if (unseen.length === item.episodeIDs.length) {
-      for (const id of unseen) this.injectedEpisodeIDs.add(id);
-      return item.rendered;
-    }
+    for (let attempt = 0; attempt <= 5; attempt++) {
+      const unseen = episodeIDs.filter((id) => !this.injectedEpisodeIDs.has(id));
+      if (unseen.length === 0) return undefined;
 
-    try {
-      const refetched = await this.client.contextForPath(
-        {
-          repository_root: item.worktreeRoot,
-          path: item.path,
-          conversation_key: { harness: "pi", external_id: this.externalID },
-          exclude_episode_ids: [...this.injectedEpisodeIDs],
-        },
-        signal,
-      );
-      if (!refetched.rendered || refetched.episodes.length === 0) return undefined;
-      const refetchedUnseen = refetched.episodes.filter(
-        (ep) => !this.injectedEpisodeIDs.has(ep.episode_id),
-      );
-      if (refetchedUnseen.length === 0) return undefined;
-      for (const ep of refetchedUnseen) this.injectedEpisodeIDs.add(ep.episode_id);
-      return refetched.rendered;
-    } catch {
-      return undefined;
+      if (unseen.length === episodeIDs.length) {
+        for (const id of unseen) this.injectedEpisodeIDs.add(id);
+        return rendered;
+      }
+
+      if (attempt === 5) return undefined;
+      try {
+        const refetched = await this.client.contextForPath(
+          {
+            repository_root: item.worktreeRoot,
+            path: item.path,
+            conversation_key: { harness: "pi", external_id: this.externalID },
+            exclude_episode_ids: [...this.injectedEpisodeIDs],
+          },
+          signal,
+        );
+        if (!refetched.rendered || refetched.episodes.length === 0) return undefined;
+        episodeIDs = refetched.episodes.map((ep) => ep.episode_id);
+        rendered = refetched.rendered;
+      } catch {
+        return undefined;
+      }
     }
+    return undefined;
   }
 
   private async flushOrPropagatePendingContexts(

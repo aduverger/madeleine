@@ -326,8 +326,10 @@ describe("MadeleineLifecycle", () => {
       await mkdir(join(repo, ".git"), { recursive: true });
       const fileA = join(repo, "a.ts");
       const fileB = join(repo, "b.ts");
+      const fileC = join(repo, "c.ts");
       await writeFile(fileA, "a\n");
       await writeFile(fileB, "b\n");
+      await writeFile(fileC, "c\n");
 
       const epShared: EpisodeSummary = {
         episode_id: "ep-shared",
@@ -344,6 +346,14 @@ describe("MadeleineLifecycle", () => {
         summary_status: "published",
         scope: "branch",
         l1: "Only on b.ts",
+      };
+      const epOnlyC: EpisodeSummary = {
+        episode_id: "ep-only-c",
+        ended_at: "2026-01-04T00:00:00Z",
+        harness: "pi",
+        summary_status: "published",
+        scope: "branch",
+        l1: "Only on c.ts",
       };
 
       const client: LifecycleClient = {
@@ -383,6 +393,10 @@ describe("MadeleineLifecycle", () => {
           if (req.path === fileB) {
             const episodes = [epShared, epOnlyB].filter((ep) => !excluded.has(ep.episode_id));
             return { path: "b.ts", episodes, rendered: fakeRenderedContext("b.ts", episodes) };
+          }
+          if (req.path === fileC) {
+            const episodes = [epShared, epOnlyB, epOnlyC].filter((ep) => !excluded.has(ep.episode_id));
+            return { path: "c.ts", episodes, rendered: fakeRenderedContext("c.ts", episodes) };
           }
           return { path: req.path, episodes: [], rendered: "" };
         },
@@ -548,7 +562,7 @@ describe("MadeleineLifecycle", () => {
       expect(concurrentInjected.match(/ep-shared/g)).toHaveLength(1);
       expect(concurrentInjected).toContain("ep-only-b");
 
-      // After another compaction reset, parallel top-level reads overlapping on ep-shared also deduplicate.
+      // After another compaction reset, 3 overlapping parallel top-level reads deduplicate cleanly.
       await emit("session_compact", {
         type: "session_compact",
         compactionEntry: { id: "cmp-3", parentId: null, firstKeptEntryId: "none" },
@@ -556,7 +570,7 @@ describe("MadeleineLifecycle", () => {
         reason: "manual",
         willRetry: false,
       });
-      const [parallelA, parallelB] = await Promise.all([
+      const [parallelA, parallelB, parallelC] = await Promise.all([
         emit("tool_result", {
           type: "tool_result",
           toolCallId: "par-a",
@@ -573,10 +587,23 @@ describe("MadeleineLifecycle", () => {
           content: [{ type: "text", text: "raw b" }],
           isError: false,
         }),
+        emit("tool_result", {
+          type: "tool_result",
+          toolCallId: "par-c",
+          toolName: "read",
+          input: { path: "c.ts" },
+          content: [{ type: "text", text: "raw c" }],
+          isError: false,
+        }),
       ]);
-      const combinedParallel = [parallelA?.content[1]?.text ?? "", parallelB?.content[1]?.text ?? ""].join("\n");
+      const combinedParallel = [
+        parallelA?.content[1]?.text ?? "",
+        parallelB?.content[1]?.text ?? "",
+        parallelC?.content[1]?.text ?? "",
+      ].join("\n");
       expect(combinedParallel.match(/ep-shared/g)).toHaveLength(1);
-      expect(combinedParallel).toContain("ep-only-b");
+      expect(combinedParallel.match(/ep-only-b/g)).toHaveLength(1);
+      expect(combinedParallel.match(/ep-only-c/g)).toHaveLength(1);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
