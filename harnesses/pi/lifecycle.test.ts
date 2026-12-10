@@ -547,6 +547,36 @@ describe("MadeleineLifecycle", () => {
       const concurrentInjected = concurrentOuter?.content[1]?.text ?? "";
       expect(concurrentInjected.match(/ep-shared/g)).toHaveLength(1);
       expect(concurrentInjected).toContain("ep-only-b");
+
+      // After another compaction reset, parallel top-level reads overlapping on ep-shared also deduplicate.
+      await emit("session_compact", {
+        type: "session_compact",
+        compactionEntry: { id: "cmp-3", parentId: null, firstKeptEntryId: "none" },
+        fromExtension: false,
+        reason: "manual",
+        willRetry: false,
+      });
+      const [parallelA, parallelB] = await Promise.all([
+        emit("tool_result", {
+          type: "tool_result",
+          toolCallId: "par-a",
+          toolName: "read",
+          input: { path: "a.ts" },
+          content: [{ type: "text", text: "raw a" }],
+          isError: false,
+        }),
+        emit("tool_result", {
+          type: "tool_result",
+          toolCallId: "par-b",
+          toolName: "read",
+          input: { path: "b.ts" },
+          content: [{ type: "text", text: "raw b" }],
+          isError: false,
+        }),
+      ]);
+      const combinedParallel = [parallelA?.content[1]?.text ?? "", parallelB?.content[1]?.text ?? ""].join("\n");
+      expect(combinedParallel.match(/ep-shared/g)).toHaveLength(1);
+      expect(combinedParallel).toContain("ep-only-b");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -30,10 +30,9 @@ type preparedFile struct {
 }
 
 type observedWorktree struct {
-	repo      resolvedRepository
-	newHead   string
-	fresh     []gitcmd.CommitInfo
-	freshSHAs map[string]bool
+	repo    resolvedRepository
+	newHead string
+	fresh   []gitcmd.CommitInfo
 }
 
 func (s *Service) ObserveTurn(ctx context.Context, request ObserveTurnRequest) (ObserveTurnResult, error) {
@@ -80,16 +79,11 @@ func (s *Service) ObserveTurn(ctx context.Context, request ObserveTurnRequest) (
 			commits = nil
 		}
 		fresh := filterFreshCommits(commits, request.TurnStartedAt)
-		freshSHAs := make(map[string]bool, len(fresh))
-		for _, c := range fresh {
-			freshSHAs[c.SHA] = true
-		}
 		totalFreshCommits += len(fresh)
 		observed = append(observed, observedWorktree{
-			repo:      repo,
-			newHead:   newHead,
-			fresh:     fresh,
-			freshSHAs: freshSHAs,
+			repo:    repo,
+			newHead: newHead,
+			fresh:   fresh,
 		})
 	}
 
@@ -397,7 +391,7 @@ func (s *Service) observeTurnSyncRebases(
 
 	var plans []preparedRebaseSync
 	for _, ow := range observed {
-		plan, planErr := s.prepareRebaseSync(ctx, ow.repo, ow.newHead, ow.freshSHAs, conversationID)
+		plan, planErr := s.prepareRebaseSync(ctx, ow.repo, ow.newHead, ow.fresh, conversationID)
 		if planErr != nil {
 			return ObserveTurnResult{}, wrapError("observe turn", ow.repo.worktreeRoot, planErr)
 		}

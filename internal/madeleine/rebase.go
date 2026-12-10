@@ -20,7 +20,7 @@ func (s *Service) prepareRebaseSync(
 	ctx context.Context,
 	repo resolvedRepository,
 	headSHA string,
-	freshSHAs map[string]bool,
+	fresh []gitcmd.CommitInfo,
 	conversationID string,
 ) (*preparedRebaseSync, error) {
 	if headSHA == "" {
@@ -38,6 +38,18 @@ func (s *Service) prepareRebaseSync(
 	candidates, logErr := gitcmd.CommitsBetween(ctx, repo.worktreeRoot, originRef, headSHA, 50)
 	if logErr != nil {
 		candidates = nil
+	}
+	freshSHAs := make(map[string]bool, len(fresh))
+	seen := make(map[string]bool, len(candidates)+len(fresh))
+	for _, c := range candidates {
+		seen[c.SHA] = true
+	}
+	for _, c := range fresh {
+		freshSHAs[c.SHA] = true
+		if !seen[c.SHA] {
+			seen[c.SHA] = true
+			candidates = append(candidates, c)
+		}
 	}
 	if len(candidates) == 0 {
 		return nil, nil

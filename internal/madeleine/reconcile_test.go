@@ -605,3 +605,66 @@ func TestObserveTurnDoesNotLinkUncommittedEpisodeToHistoricalOrRebasedCommits(t 
 		t.Fatalf("E2 commits after genuine commit = %#v, want %s", detailAfterCommit.Commits, newCommitSHA)
 	}
 }
+
+func TestObserveTurnLinksTier1EpisodeOnDefaultBranchAfterCommitAndPush(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	repo := newTestGitRepository(t, "")
+	writeRepoFile(t, repo, "a.go", "package a // base\n")
+	baseSHA := commitRepo(t, repo, "base", "2026-01-01T10:00:00Z")
+	setOriginHead(t, repo, "main", baseSHA)
+
+	service, err := Open(ctx, Options{Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	conv := ConversationKey{Harness: HarnessPi, ExternalID: "conv-direct-main"}
+	ep, err := service.RecordCheckpoint(ctx, RecordCheckpointRequest{
+		ConversationKey: conv,
+		Slice: &TurnSlice{
+			BoundaryCursor: "ep-main-1",
+			StartedAt:      time.Date(2026, 1, 2, 9, 50, 0, 0, time.UTC),
+			EndedAt:        time.Date(2026, 1, 2, 9, 55, 0, 0, time.UTC),
+			Entries:        sampleEntries("Edited a.go before compacting on main."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Commit and push directly to origin/main (origin/HEAD == HEAD) before commit-only ObserveTurn.
+	writeRepoFile(t, repo, "a.go", "package a // committed on main\n")
+	pushedSHA := commitRepo(t, repo, "feat: commit direct on main", "2026-01-02T10:00:00Z")
+	setOriginHead(t, repo, "main", pushedSHA)
+
+	syncRes, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: conv,
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if syncRes.LinkedEpisodes != 1 {
+		t.Fatalf("ObserveTurn after commit+push on main = %#v, want LinkedEpisodes=1", syncRes)
+	}
+
+	rec, err := service.ReconcileRepository(ctx, repo, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Landed != 1 {
+		t.Fatalf("ReconcileRepository = %#v, want Landed=1", rec)
+	}
+
+	ctxMain, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "a.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ctxMain.Episodes) != 1 || ctxMain.Episodes[0].EpisodeID != ep.Episode.ID || ctxMain.Episodes[0].Scope != ScopeLanded {
+		t.Fatalf("ContextForPath after landing = %#v", ctxMain.Episodes)
+	}
+}

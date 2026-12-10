@@ -34,7 +34,7 @@ export interface LifecycleClient extends SummaryClient, WorkspaceClient {
   contextForPath(request: ContextRequest, signal?: AbortSignal): Promise<RenderedFileContext>;
 }
 
-interface QueuedNestedContext {
+interface RenderedReadContext {
   worktreeRoot: string;
   path: string;
   episodeIDs: string[];
@@ -47,7 +47,7 @@ export class MadeleineLifecycle {
   private workController = new AbortController();
   private readonly persistedEntryIDs = new Set<string>();
   private readonly injectedEpisodeIDs = new Set<string>();
-  private readonly pendingNestedContexts = new Map<string, QueuedNestedContext[]>();
+  private readonly pendingNestedContexts = new Map<string, RenderedReadContext[]>();
   private readonly nestedMutationPathsByCallID = new Map<string, string>();
   private readonly summaryQueue: SummaryQueue;
 
@@ -259,21 +259,20 @@ export class MadeleineLifecycle {
       );
       if (!context.rendered || context.episodes.length === 0) return;
 
-      const episodeIDs = context.episodes.map((ep) => ep.episode_id);
+      const item: RenderedReadContext = {
+        worktreeRoot: worktree.worktreeRoot,
+        path: resolvedPath,
+        episodeIDs: context.episodes.map((ep) => ep.episode_id),
+        rendered: context.rendered,
+      };
       if (parentToolCallId) {
-        this.enqueueNestedContexts(parentToolCallId, [
-          {
-            worktreeRoot: worktree.worktreeRoot,
-            path: resolvedPath,
-            episodeIDs,
-            rendered: context.rendered,
-          },
-        ]);
+        this.enqueueNestedContexts(parentToolCallId, [item]);
         return undefined;
       }
 
-      for (const id of episodeIDs) this.injectedEpisodeIDs.add(id);
-      return appendContextBlock(event, context.rendered);
+      const block = await this.claimRenderedContext(item, ctx.signal);
+      if (!block) return undefined;
+      return appendContextBlock(event, block);
     } catch {
       return;
     }
@@ -292,13 +291,47 @@ export class MadeleineLifecycle {
 
   private enqueueNestedContexts(
     parentToolCallId: string,
-    contexts: readonly QueuedNestedContext[],
+    contexts: readonly RenderedReadContext[],
   ): void {
     const existing = this.pendingNestedContexts.get(parentToolCallId);
     if (existing) {
       existing.push(...contexts);
     } else {
       this.pendingNestedContexts.set(parentToolCallId, [...contexts]);
+    }
+  }
+
+  private async claimRenderedContext(
+    item: RenderedReadContext,
+    signal: AbortSignal | undefined,
+  ): Promise<string | undefined> {
+    const unseen = item.episodeIDs.filter((id) => !this.injectedEpisodeIDs.has(id));
+    if (unseen.length === 0) return undefined;
+
+    if (unseen.length === item.episodeIDs.length) {
+      for (const id of unseen) this.injectedEpisodeIDs.add(id);
+      return item.rendered;
+    }
+
+    try {
+      const refetched = await this.client.contextForPath(
+        {
+          repository_root: item.worktreeRoot,
+          path: item.path,
+          conversation_key: { harness: "pi", external_id: this.externalID },
+          exclude_episode_ids: [...this.injectedEpisodeIDs],
+        },
+        signal,
+      );
+      if (!refetched.rendered || refetched.episodes.length === 0) return undefined;
+      const refetchedUnseen = refetched.episodes.filter(
+        (ep) => !this.injectedEpisodeIDs.has(ep.episode_id),
+      );
+      if (refetchedUnseen.length === 0) return undefined;
+      for (const ep of refetchedUnseen) this.injectedEpisodeIDs.add(ep.episode_id);
+      return refetched.rendered;
+    } catch {
+      return undefined;
     }
   }
 
@@ -318,32 +351,8 @@ export class MadeleineLifecycle {
 
     const blocks: string[] = [];
     for (const item of queued) {
-      const unseen = item.episodeIDs.filter((id) => !this.injectedEpisodeIDs.has(id));
-      if (unseen.length === 0) continue;
-
-      if (unseen.length === item.episodeIDs.length) {
-        for (const id of unseen) this.injectedEpisodeIDs.add(id);
-        blocks.push(item.rendered);
-        continue;
-      }
-
-      try {
-        const refetched = await this.client.contextForPath(
-          {
-            repository_root: item.worktreeRoot,
-            path: item.path,
-            conversation_key: { harness: "pi", external_id: this.externalID },
-            exclude_episode_ids: [...this.injectedEpisodeIDs],
-          },
-          ctx.signal,
-        );
-        if (refetched.rendered && refetched.episodes.length > 0) {
-          for (const ep of refetched.episodes) this.injectedEpisodeIDs.add(ep.episode_id);
-          blocks.push(refetched.rendered);
-        }
-      } catch {
-        // Fail open.
-      }
+      const block = await this.claimRenderedContext(item, ctx.signal);
+      if (block) blocks.push(block);
     }
 
     if (blocks.length === 0) return undefined;
