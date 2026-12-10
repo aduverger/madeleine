@@ -15,23 +15,18 @@ import (
 	"github.com/aduverger/madeleine/internal/madeleine"
 )
 
-type PendingInjection struct {
-	Path     string                     `json:"path"`
-	Episodes []madeleine.EpisodeSummary `json:"episodes"`
-}
-
 type ConversationState struct {
-	ConversationID      string             `json:"conversation_id"`
-	NeedsHydration      bool               `json:"needs_hydration,omitempty"`
-	LastStepIndex       int                `json:"last_step_index"`
-	LastCheckpointStep  int                `json:"last_checkpoint_step"`
-	TurnStartedAt       string             `json:"turn_started_at,omitempty"`
-	TurnHeadByWorktree  map[string]string  `json:"turn_head_by_worktree,omitempty"`
-	TurnTouchedRepos    []string           `json:"turn_touched_repos,omitempty"`
-	KnownWorktrees      []string           `json:"known_worktrees,omitempty"`
-	ReconciledWorktrees map[string]bool    `json:"reconciled_worktrees,omitempty"`
-	PendingInjections   []PendingInjection `json:"pending_injections,omitempty"`
-	InjectedEpisodeIDs  map[string]bool    `json:"injected_episode_ids,omitempty"`
+	ConversationID      string                  `json:"conversation_id"`
+	NeedsHydration      bool                    `json:"needs_hydration,omitempty"`
+	LastStepIndex       int                     `json:"last_step_index"`
+	LastCheckpointStep  int                     `json:"last_checkpoint_step"`
+	TurnStartedAt       string                  `json:"turn_started_at,omitempty"`
+	TurnHeadByWorktree  map[string]string       `json:"turn_head_by_worktree,omitempty"`
+	TurnTouchedRepos    []string                `json:"turn_touched_repos,omitempty"`
+	KnownWorktrees      []string                `json:"known_worktrees,omitempty"`
+	ReconciledWorktrees map[string]bool         `json:"reconciled_worktrees,omitempty"`
+	PendingInjections   []madeleine.FileContext `json:"pending_injections,omitempty"`
+	InjectedEpisodeIDs  map[string]bool         `json:"injected_episode_ids,omitempty"`
 }
 
 func newConversationState(conversationID string) ConversationState {
