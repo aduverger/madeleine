@@ -112,7 +112,7 @@ func OriginGitHubRepo(origin string) (string, string, bool) {
 	if normalized == "" {
 		return "", "", false
 	}
-	if strings.Contains(normalized, "://") || strings.Contains(normalized, ":") {
+	if strings.Contains(normalized, "://") || (strings.Contains(normalized, ":") && !isNormalizedOriginWithPort(normalized)) {
 		var err error
 		normalized, err = normalizeOrigin(normalized)
 		if err != nil {
@@ -138,6 +138,23 @@ func OriginGitHubRepo(origin string) (string, string, bool) {
 		return "", "", false
 	}
 	return owner, repo, true
+}
+
+func isNormalizedOriginWithPort(origin string) bool {
+	hostPort, rest, ok := strings.Cut(origin, "/")
+	if !ok || !strings.Contains(rest, "/") || strings.Contains(hostPort, "@") {
+		return false
+	}
+	_, port, err := net.SplitHostPort(hostPort)
+	if err != nil || port == "" {
+		return false
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func repositoryWorkingDirectory(path string) (string, error) {
