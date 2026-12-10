@@ -384,11 +384,11 @@ func loadEpisodeByQuery(ctx context.Context, q querier, query string, args ...an
 
 	files, err := loadEpisodeFilesBatch(ctx, q, []string{record.ID})
 	if err != nil {
-		return EpisodeRecord{}, false, wrapSQLiteError(err)
+		return EpisodeRecord{}, false, err
 	}
 	commits, err := loadEpisodeCommitsBatch(ctx, q, []string{record.ID})
 	if err != nil {
-		return EpisodeRecord{}, false, wrapSQLiteError(err)
+		return EpisodeRecord{}, false, err
 	}
 	if err := q.QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM episode_entries WHERE episode_id = ?",

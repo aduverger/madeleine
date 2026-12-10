@@ -121,7 +121,13 @@ func OriginGitHubRepo(origin string) (string, string, bool) {
 	}
 
 	host, repoPath, ok := strings.Cut(normalized, "/")
-	if !ok || !strings.EqualFold(strings.TrimSpace(host), "github.com") {
+	if !ok {
+		return "", "", false
+	}
+	if splitHost, _, splitErr := net.SplitHostPort(host); splitErr == nil {
+		host = splitHost
+	}
+	if !strings.EqualFold(strings.TrimSpace(host), "github.com") {
 		return "", "", false
 	}
 	repoPath = strings.Trim(repoPath, "/")
