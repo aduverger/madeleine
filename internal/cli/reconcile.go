@@ -31,8 +31,6 @@ func runReconcileBackground(
 	}
 	defer service.Close()
 
-	_, _ = service.ReconcileRepository(ctx, madeleine.ReconcileRepositoryRequest{
-		RepositoryRoot: strings.TrimSpace(*repo),
-	})
+	_, _ = service.ReconcileRepository(ctx, strings.TrimSpace(*repo), 0)
 	return exitSuccess
 }

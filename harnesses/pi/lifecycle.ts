@@ -13,34 +13,31 @@ import {
   type UserBashEvent,
 } from "@earendil-works/pi-coding-agent";
 
-import { renderFileContexts } from "./render.ts";
 import type {
   ContextRequest,
-  Conversation,
-  CreateEpisodeRequest,
-  CreateEpisodeResult,
-  EpisodeCommitInput,
   EpisodeFileInput,
-  FileContext,
-  SyncRebasesResult,
+  ObserveTurnRequest,
+  ObserveTurnResult,
+  RecordCheckpointRequest,
+  RecordCheckpointResult,
+  RenderedFileContext,
 } from "./rpc.ts";
 import { SummaryQueue, type SummaryClient } from "./summary.ts";
 import { extractBranchSlice, findCompactionEvictedLeafID } from "./transcript.ts";
 import { resolvePiToolPath, WorkspaceTracker, type WorkspaceClient } from "./workspace.ts";
 
-const commitClockToleranceMs = 5_000;
-
 export interface LifecycleClient extends SummaryClient, WorkspaceClient {
-  bumpCompaction(externalID: string, signal?: AbortSignal): Promise<Conversation>;
+  observeTurn(request: ObserveTurnRequest, signal?: AbortSignal): Promise<ObserveTurnResult>;
+  recordCheckpoint(request: RecordCheckpointRequest, signal?: AbortSignal): Promise<RecordCheckpointResult>;
   listConversationBoundaries(externalID: string, signal?: AbortSignal): Promise<string[]>;
-  createEpisode(request: CreateEpisodeRequest, signal?: AbortSignal): Promise<CreateEpisodeResult>;
-  syncRebases(
-    repositoryRoot: string,
-    externalID?: string,
-    commitSHAs?: string[],
-    signal?: AbortSignal,
-  ): Promise<SyncRebasesResult>;
-  contextForPaths(request: ContextRequest, signal?: AbortSignal): Promise<FileContext[]>;
+  contextForPath(request: ContextRequest, signal?: AbortSignal): Promise<RenderedFileContext>;
+}
+
+interface QueuedNestedContext {
+  worktreeRoot: string;
+  path: string;
+  episodeIDs: string[];
+  rendered: string;
 }
 
 export class MadeleineLifecycle {
@@ -49,7 +46,7 @@ export class MadeleineLifecycle {
   private workController = new AbortController();
   private readonly persistedEntryIDs = new Set<string>();
   private readonly injectedEpisodeIDs = new Set<string>();
-  private readonly pendingNestedContexts = new Map<string, FileContext[]>();
+  private readonly pendingNestedContexts = new Map<string, QueuedNestedContext[]>();
   private readonly nestedMutationPathsByCallID = new Map<string, string>();
   private readonly summaryQueue: SummaryQueue;
 
@@ -105,7 +102,6 @@ export class MadeleineLifecycle {
       : uuidv7();
     this.turnStartedAtMs = this.nowMs();
 
-    // Hydrate persisted episode boundaries on resumed sessions so prior work is never re-ingested.
     const existingEntries = ctx.sessionManager.getEntries();
     if (existingEntries.length > 0) {
       try {
@@ -119,13 +115,10 @@ export class MadeleineLifecycle {
       }
     }
 
-    // Observe cwd repo if it is a Git repository so HEAD is snapshotted before the first turn
-    // (reconciliation inside resolveForPath remains fire-and-forget).
     await this.workspace
-      .resolveForPath(ctx.cwd, this.workController.signal, this.workController.signal)
+      .resolveForPath(ctx.cwd, this.workController.signal)
       .catch(() => undefined);
 
-    // Drain any pending summaries globally from previous sessions/cwds in the background.
     this.summaryQueue.enqueueDrain(ctx);
   }
 
@@ -160,11 +153,7 @@ export class MadeleineLifecycle {
         if (!event.isError) {
           try {
             const resolved = await resolvePiToolPath(inputPath, ctx.cwd);
-            await this.workspace.markPathTouched(
-              resolved,
-              this.workController.signal,
-              this.workController.signal,
-            );
+            await this.workspace.markPathTouched(resolved, this.workController.signal);
           } catch {
             // Fail open.
           }
@@ -174,7 +163,7 @@ export class MadeleineLifecycle {
       this.workspace.markAllKnownTouched(ctx.cwd);
     }
 
-    return this.flushOrPropagatePendingContexts(event, parentToolCallId);
+    return this.flushOrPropagatePendingContexts(event, parentToolCallId, ctx);
   }
 
   private onUserBash(event: UserBashEvent): void {
@@ -192,7 +181,6 @@ export class MadeleineLifecycle {
     if (!this.isEnabled() || !this.externalID) return;
 
     try {
-      // Flush any !git commit / !git rebase executed right before /compact first.
       if (this.workspace.consumeUserBashDirty()) {
         await this.observeCommitsAndRebases(ctx);
       }
@@ -208,26 +196,31 @@ export class MadeleineLifecycle {
         evictedLeafID,
         this.nestedMutationPathsByCallID,
       );
-      if (slice && slice.mutatedPaths.length > 0) {
-        const files = await this.resolveMutatedFiles(slice.mutatedPaths, ctx.cwd);
-        if (files.length > 0) {
-          await this.client.createEpisode(
-            {
-              conversation_key: { harness: "pi", external_id: this.externalID },
-              boundary_cursor: slice.boundaryCursor,
-              started_at: slice.startedAt,
-              ended_at: slice.endedAt,
-              entries: slice.entries,
-              files,
-            },
-            this.workController.signal,
-          );
-          for (const id of slice.entryIDs) this.persistedEntryIDs.add(id);
-          this.summaryQueue.enqueueDrain(ctx);
-        }
-      }
+      const files = slice && slice.mutatedPaths.length > 0
+        ? await this.resolveMutatedFiles(slice.mutatedPaths, ctx.cwd)
+        : [];
 
-      await this.client.bumpCompaction(this.externalID, this.workController.signal);
+      const res = await this.client.recordCheckpoint(
+        {
+          conversation_key: { harness: "pi", external_id: this.externalID },
+          ...(slice && files.length > 0
+            ? {
+              slice: {
+                boundary_cursor: slice.boundaryCursor,
+                started_at: slice.startedAt,
+                ended_at: slice.endedAt,
+                entries: slice.entries,
+                files,
+              },
+            }
+            : {}),
+        },
+        this.workController.signal,
+      );
+      if (res.episode && slice) {
+        for (const id of slice.entryIDs) this.persistedEntryIDs.add(id);
+        if (res.created) this.summaryQueue.enqueueDrain(ctx);
+      }
     } catch {
       // Fail open: never block compaction.
     } finally {
@@ -237,7 +230,6 @@ export class MadeleineLifecycle {
   }
 
   private onSessionShutdown(): void {
-    // Instant exit: abort in-flight background work, zero LLM calls on shutdown.
     this.workController.abort();
     this.summaryQueue.stop();
     this.pendingNestedContexts.clear();
@@ -259,49 +251,57 @@ export class MadeleineLifecycle {
       return;
     }
 
-    const worktree = await this.workspace.resolveForPath(
-      resolvedPath,
-      ctx.signal,
-      this.workController.signal,
-    );
+    const worktree = await this.workspace.resolveForPath(resolvedPath, this.workController.signal);
     if (!worktree) return;
 
+    const excludeEpisodeIDs = this.excludedEpisodeIDsForRead(parentToolCallId);
     try {
-      const contexts = await this.client.contextForPaths(
+      const context = await this.client.contextForPath(
         {
-          repository_id: worktree.repositoryID,
           repository_root: worktree.worktreeRoot,
-          paths: [resolvedPath],
+          path: resolvedPath,
           conversation_key: { harness: "pi", external_id: this.externalID },
+          ...(excludeEpisodeIDs.length > 0 ? { exclude_episode_ids: excludeEpisodeIDs } : {}),
         },
         ctx.signal,
       );
-      const context = contexts[0];
-      if (!context || context.episodes.length === 0) return;
+      if (!context.rendered || context.episodes.length === 0) return;
 
+      const episodeIDs = context.episodes.map((ep) => ep.episode_id);
       if (parentToolCallId) {
-        const unseenEpisodes = context.episodes.filter(
-          (episode) => !this.injectedEpisodeIDs.has(episode.episode_id),
-        );
-        if (unseenEpisodes.length > 0) {
-          this.enqueueNestedContexts(parentToolCallId, [
-            { path: context.path, episodes: unseenEpisodes },
-          ]);
-        }
+        this.enqueueNestedContexts(parentToolCallId, [
+          {
+            worktreeRoot: worktree.worktreeRoot,
+            path: resolvedPath,
+            episodeIDs,
+            rendered: context.rendered,
+          },
+        ]);
         return undefined;
       }
 
-      const claimed = this.claimUnseenContexts([context]);
-      const block = renderFileContexts(claimed);
-      if (!block) return;
-
-      return appendContextBlock(event, block);
+      for (const id of episodeIDs) this.injectedEpisodeIDs.add(id);
+      return appendContextBlock(event, context.rendered);
     } catch {
       return;
     }
   }
 
-  private enqueueNestedContexts(parentToolCallId: string, contexts: readonly FileContext[]): void {
+  private excludedEpisodeIDsForRead(parentToolCallId: string | undefined): string[] {
+    if (!parentToolCallId) return [...this.injectedEpisodeIDs];
+    const excluded = new Set(this.injectedEpisodeIDs);
+    for (const queued of this.pendingNestedContexts.values()) {
+      for (const item of queued) {
+        for (const id of item.episodeIDs) excluded.add(id);
+      }
+    }
+    return [...excluded];
+  }
+
+  private enqueueNestedContexts(
+    parentToolCallId: string,
+    contexts: readonly QueuedNestedContext[],
+  ): void {
     const existing = this.pendingNestedContexts.get(parentToolCallId);
     if (existing) {
       existing.push(...contexts);
@@ -310,10 +310,11 @@ export class MadeleineLifecycle {
     }
   }
 
-  private flushOrPropagatePendingContexts(
+  private async flushOrPropagatePendingContexts(
     event: ToolResultEvent,
     parentToolCallId: string | undefined,
-  ): ToolResultEventResult | undefined {
+    ctx: ExtensionContext,
+  ): Promise<ToolResultEventResult | undefined> {
     const queued = this.pendingNestedContexts.get(event.toolCallId);
     if (!queued || queued.length === 0) return undefined;
     this.pendingNestedContexts.delete(event.toolCallId);
@@ -323,63 +324,44 @@ export class MadeleineLifecycle {
       return undefined;
     }
 
-    const claimed = this.claimUnseenContexts(queued);
-    const block = renderFileContexts(claimed);
-    if (!block) return undefined;
-
-    return appendContextBlock(event, block);
-  }
-
-  private claimUnseenContexts(contexts: readonly FileContext[]): FileContext[] {
-    const byPath = new Map<string, FileContext>();
-    for (const context of contexts) {
-      const unseen = context.episodes.filter(
-        (episode) => !this.injectedEpisodeIDs.has(episode.episode_id),
-      );
+    const blocks: string[] = [];
+    for (const item of queued) {
+      const unseen = item.episodeIDs.filter((id) => !this.injectedEpisodeIDs.has(id));
       if (unseen.length === 0) continue;
-      for (const episode of unseen) {
-        this.injectedEpisodeIDs.add(episode.episode_id);
+
+      if (unseen.length === item.episodeIDs.length) {
+        for (const id of unseen) this.injectedEpisodeIDs.add(id);
+        blocks.push(item.rendered);
+        continue;
       }
-      const existing = byPath.get(context.path);
-      if (existing) {
-        existing.episodes.push(...unseen);
-      } else {
-        byPath.set(context.path, { path: context.path, episodes: [...unseen] });
+
+      try {
+        const refetched = await this.client.contextForPath(
+          {
+            repository_root: item.worktreeRoot,
+            path: item.path,
+            conversation_key: { harness: "pi", external_id: this.externalID },
+            exclude_episode_ids: [...this.injectedEpisodeIDs],
+          },
+          ctx.signal,
+        );
+        if (refetched.rendered && refetched.episodes.length > 0) {
+          for (const ep of refetched.episodes) this.injectedEpisodeIDs.add(ep.episode_id);
+          blocks.push(refetched.rendered);
+        }
+      } catch {
+        // Fail open.
       }
     }
-    return [...byPath.values()];
+
+    if (blocks.length === 0) return undefined;
+    return appendContextBlock(event, blocks.join("\n\n"));
   }
 
   private async observeCommitsAndRebases(ctx: ExtensionContext): Promise<void> {
     try {
-      const deltas = await this.workspace.checkTouchedHeadDeltas(
-        [],
-        this.workController.signal,
-        this.workController.signal,
-      );
-      if (deltas.length === 0) return;
-
-      const cutoffMs = this.turnStartedAtMs - commitClockToleranceMs;
-      const newCommits: EpisodeCommitInput[] = [];
-      const recentSHAsByRepo = new Map<string, string[]>();
-      for (const delta of deltas) {
-        for (const commit of delta.commits) {
-          const committerMs = Date.parse(commit.committerDate);
-          const authorMs = Date.parse(commit.authorDate);
-          const recentCommit =
-            (Number.isFinite(committerMs) && committerMs >= cutoffMs) ||
-            (Number.isFinite(authorMs) && authorMs >= cutoffMs);
-          if (recentCommit) {
-            newCommits.push({
-              repository_root: delta.info.worktreeRoot,
-              sha: commit.sha,
-            });
-            const list = recentSHAsByRepo.get(delta.info.worktreeRoot) ?? [];
-            list.push(commit.sha);
-            recentSHAsByRepo.set(delta.info.worktreeRoot, list);
-          }
-        }
-      }
+      const worktrees = await this.workspace.collectChangedWorktrees([], this.workController.signal);
+      if (worktrees.length === 0) return;
 
       const leafID = ctx.sessionManager.getLeafId();
       const slice = extractBranchSlice(
@@ -392,32 +374,29 @@ export class MadeleineLifecycle {
         ? await this.resolveMutatedFiles(slice.mutatedPaths, ctx.cwd)
         : [];
 
-      if (slice && files.length > 0 && newCommits.length > 0) {
-        await this.client.createEpisode(
-          {
-            conversation_key: { harness: "pi", external_id: this.externalID },
-            boundary_cursor: slice.boundaryCursor,
-            started_at: slice.startedAt,
-            ended_at: slice.endedAt,
-            entries: slice.entries,
-            files,
-            commits: newCommits,
-          },
-          this.workController.signal,
-        );
+      const res = await this.client.observeTurn(
+        {
+          conversation_key: { harness: "pi", external_id: this.externalID },
+          turn_started_at: new Date(this.turnStartedAtMs).toISOString(),
+          worktrees,
+          ...(slice && files.length > 0
+            ? {
+              slice: {
+                boundary_cursor: slice.boundaryCursor,
+                started_at: slice.startedAt,
+                ended_at: slice.endedAt,
+                entries: slice.entries,
+                files,
+              },
+            }
+            : {}),
+        },
+        this.workController.signal,
+      );
+      this.workspace.applyObservedHeads(res.current_head_by_worktree);
+      if (res.episode && slice) {
         for (const id of slice.entryIDs) this.persistedEntryIDs.add(id);
-        this.summaryQueue.enqueueDrain(ctx);
-        return;
-      }
-
-      // No new harness edits (e.g., git rebase origin/main, or commit-only turn after compaction).
-      for (const delta of deltas) {
-        await this.client.syncRebases(
-          delta.info.worktreeRoot,
-          this.externalID,
-          recentSHAsByRepo.get(delta.info.worktreeRoot),
-          this.workController.signal,
-        );
+        if (res.created) this.summaryQueue.enqueueDrain(ctx);
       }
     } catch {
       // Fail open.
@@ -429,16 +408,11 @@ export class MadeleineLifecycle {
     for (const rawPath of paths) {
       try {
         const resolved = await resolvePiToolPath(rawPath, cwd);
-        const worktree = await this.workspace.resolveForPath(
-          resolved,
-          this.workController.signal,
-          this.workController.signal,
-        );
+        const worktree = await this.workspace.resolveForPath(resolved, this.workController.signal);
         if (!worktree) continue;
         files.push({
           repository_root: worktree.worktreeRoot,
           path: resolved,
-          ...(worktree.lastHeadSHA ? { base_sha: worktree.lastHeadSHA } : {}),
         });
       } catch {
         // Ignore unresolvable or non-Git paths.

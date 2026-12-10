@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 
-import type { TranscriptEntry } from "./transcript.ts";
+import type { TranscriptEntryInput } from "./transcript.ts";
 
-const protocolVersion = 2;
+const protocolVersion = 3;
 const defaultTimeoutMs = 5_000;
 const defaultBackgroundTimeoutMs = 30_000;
 const defaultMaxOutputBytes = 16 * 1024 * 1024;
@@ -45,13 +45,6 @@ export interface StatusSummary {
   unlanded_commits: number;
 }
 
-export interface Repository {
-  id: string;
-  worktree_root: string;
-  git_common_dir: string;
-  origin?: string;
-}
-
 export interface ConversationKey {
   harness: string;
   external_id: string;
@@ -68,39 +61,77 @@ export interface Conversation {
 export type SummaryStatus = "pending" | "published";
 export type VisibilityScope = "landed" | "branch" | "session";
 
+export type TranscriptEntry =
+  | { position: number; kind: "user" | "assistant" | "branch_summary"; text: string; matched?: boolean }
+  | {
+    position: number;
+    kind: "mutation";
+    operation: "edit" | "write";
+    path: string;
+    status: "success" | "failure";
+    error?: string;
+    matched?: boolean;
+  }
+  | {
+    position: number;
+    kind: "commit";
+    commit_sha?: string;
+    text?: string;
+    path?: string;
+    matched?: boolean;
+  };
+
 export interface EpisodeFileInput {
   repository_root: string;
   path: string;
-  base_sha?: string;
 }
 
-export interface EpisodeCommitInput {
+export interface TurnWorktree {
   repository_root: string;
-  sha: string;
-  branch?: string;
+  previous_head?: string;
 }
 
-export interface CreateEpisodeRequest {
-  conversation_key: ConversationKey;
+export interface TurnSlice {
   boundary_cursor: string;
-  compaction_epoch?: number;
   started_at?: string;
   ended_at?: string;
-  entries: TranscriptEntry[];
+  entries: TranscriptEntryInput[];
   files: EpisodeFileInput[];
-  commits?: EpisodeCommitInput[];
+}
+
+export interface ObserveTurnRequest {
+  conversation_key: ConversationKey;
+  turn_started_at?: string;
+  worktrees: TurnWorktree[];
+  slice?: TurnSlice;
+}
+
+export interface ObserveTurnResult {
+  episode?: Episode;
+  created: boolean;
+  rebased_commits?: number;
+  linked_episodes?: number;
+  current_head_by_worktree?: Record<string, string>;
+}
+
+export interface RecordCheckpointRequest {
+  conversation_key: ConversationKey;
+  slice?: TurnSlice;
+}
+
+export interface RecordCheckpointResult {
+  conversation: Conversation;
+  episode?: Episode;
+  created: boolean;
 }
 
 export interface EpisodeFileDetail {
-  repository_id: string;
   repository_label?: string;
   path: string;
-  base_sha?: string;
   landed: boolean;
 }
 
 export interface EpisodeCommitDetail {
-  repository_id: string;
   repository_label?: string;
   original_sha: string;
   current_sha: string;
@@ -128,36 +159,21 @@ export interface Episode {
   published_at?: string;
 }
 
-export interface CreateEpisodeResult {
+export interface PendingSummaryJob {
   episode: Episode;
-  created: boolean;
-  rebased_commits?: number;
-  linked_episodes?: number;
-}
-
-export interface SyncRebasesResult {
-  repository_id: string;
-  updated_commits: number;
-  linked_episodes?: number;
-}
-
-export interface PendingEpisode {
-  episode: Episode;
-  entries: TranscriptEntry[];
+  prompt: string;
 }
 
 export interface ReconcileResult {
-  repository_id: string;
   checked: number;
   landed: number;
 }
 
 export interface ContextRequest {
-  repository_id?: string;
   repository_root?: string;
-  paths: string[];
+  path: string;
   conversation_key?: ConversationKey;
-  head_sha?: string;
+  exclude_episode_ids?: string[];
 }
 
 export interface EpisodeSummary {
@@ -169,24 +185,15 @@ export interface EpisodeSummary {
   l1: string;
 }
 
-export interface FileContext {
+export interface RenderedFileContext {
   path: string;
   episodes: EpisodeSummary[];
+  rendered: string;
 }
 
-export interface EpisodeDetail {
-  episode_id: string;
-  conversation_id: string;
-  conversation_key: ConversationKey;
-  harness: string;
-  summary_status: SummaryStatus;
-  l1: string;
-  l2: string;
-  files: EpisodeFileDetail[];
-  commits?: EpisodeCommitDetail[];
-  entry_count: number;
-  started_at: string;
-  ended_at: string;
+export interface RenderedEpisode {
+  episode: Episode;
+  rendered: string;
 }
 
 export interface TranscriptView {
@@ -197,13 +204,16 @@ export interface TranscriptView {
   total_count: number;
 }
 
+export interface RenderedTranscript {
+  transcript: TranscriptView;
+  rendered: string;
+}
+
 export interface SearchPathRequest {
-  repository_id?: string;
   repository_root?: string;
   path: string;
   query: string;
   conversation_key?: ConversationKey;
-  head_sha?: string;
 }
 
 export interface SearchHit {
@@ -216,10 +226,14 @@ export interface SearchHit {
 }
 
 export interface SearchPathResult {
-  repository_id: string;
   path: string;
   query: string;
   hits: SearchHit[];
+}
+
+export interface RenderedSearchResult {
+  result: SearchPathResult;
+  rendered: string;
 }
 
 interface ProcessResult {
@@ -280,17 +294,21 @@ export class RPCClient {
     return validateStatusSummary(response.result);
   }
 
-  async resolveRepository(path: string, signal?: AbortSignal): Promise<Repository> {
-    return this.call("repository.resolve", { path }, validateRepository, signal);
+  async observeTurn(request: ObserveTurnRequest, signal?: AbortSignal): Promise<ObserveTurnResult> {
+    return this.call(
+      "turn.observe",
+      request,
+      validateObserveTurnResult,
+      signal,
+      this.backgroundTimeoutMs,
+    );
   }
 
-  async bumpCompaction(externalID: string, signal?: AbortSignal): Promise<Conversation> {
-    return this.call(
-      "conversation.bump_compaction",
-      { conversation_key: { harness: "pi", external_id: externalID } },
-      validateConversation,
-      signal,
-    );
+  async recordCheckpoint(
+    request: RecordCheckpointRequest,
+    signal?: AbortSignal,
+  ): Promise<RecordCheckpointResult> {
+    return this.call("checkpoint.record", request, validateRecordCheckpointResult, signal);
   }
 
   async listConversationBoundaries(externalID: string, signal?: AbortSignal): Promise<string[]> {
@@ -302,43 +320,21 @@ export class RPCClient {
     );
   }
 
-  async createEpisode(request: CreateEpisodeRequest, signal?: AbortSignal): Promise<CreateEpisodeResult> {
-    return this.call("episode.create", request, validateCreateEpisodeResult, signal);
+  async listPendingEpisodes(limit = 20, signal?: AbortSignal): Promise<PendingSummaryJob[]> {
+    return this.call("episode.list_pending", { limit }, validatePendingSummaryJobs, signal);
   }
 
-  async syncRebases(
-    repositoryRoot: string,
-    externalID?: string,
-    commitSHAs?: string[],
-    signal?: AbortSignal,
-  ): Promise<SyncRebasesResult> {
-    const params: Record<string, unknown> = { repository_root: repositoryRoot };
-    if (externalID) {
-      params.conversation_key = { harness: "pi", external_id: externalID };
-    }
-    if (commitSHAs && commitSHAs.length > 0) {
-      params.commit_shas = commitSHAs;
-    }
-    return this.call(
-      "episode.sync_rebases",
-      params,
-      validateSyncRebasesResult,
-      signal,
-      this.backgroundTimeoutMs,
-    );
-  }
-
-  async listPendingEpisodes(limit = 20, signal?: AbortSignal): Promise<PendingEpisode[]> {
-    return this.call("episode.list_pending", { limit }, validatePendingEpisodes, signal);
-  }
-
-  async publishEpisode(
+  async publishEpisodeSummary(
     episodeID: string,
-    l1: string,
-    l2: string,
+    rawResponse: string,
     signal?: AbortSignal,
   ): Promise<Episode> {
-    return this.call("episode.publish", { episode_id: episodeID, l1, l2 }, validateEpisode, signal);
+    return this.call(
+      "episode.publish",
+      { episode_id: episodeID, raw_response: rawResponse },
+      validateEpisode,
+      signal,
+    );
   }
 
   async reconcileRepository(
@@ -355,19 +351,19 @@ export class RPCClient {
     );
   }
 
-  async contextForPaths(request: ContextRequest, signal?: AbortSignal): Promise<FileContext[]> {
-    return this.call("context.for_paths", request, validateFileContexts, signal);
+  async contextForPath(request: ContextRequest, signal?: AbortSignal): Promise<RenderedFileContext> {
+    return this.call("context.for_path", request, validateRenderedFileContext, signal);
   }
 
-  async getEpisode(episodeID: string, signal?: AbortSignal): Promise<EpisodeDetail> {
-    return this.call("episode.get", { episode_id: episodeID }, validateEpisodeDetail, signal);
+  async getEpisode(episodeID: string, signal?: AbortSignal): Promise<RenderedEpisode> {
+    return this.call("episode.get", { episode_id: episodeID }, validateRenderedEpisode, signal);
   }
 
   async getTranscript(
     episodeID: string,
     options: { query?: string; offset?: number } = {},
     signal?: AbortSignal,
-  ): Promise<TranscriptView> {
+  ): Promise<RenderedTranscript> {
     return this.call(
       "transcript.get",
       {
@@ -375,13 +371,13 @@ export class RPCClient {
         ...(options.query ? { query: options.query } : {}),
         ...(options.offset !== undefined ? { offset: options.offset } : {}),
       },
-      validateTranscriptView,
+      validateRenderedTranscript,
       signal,
     );
   }
 
-  async searchPath(request: SearchPathRequest, signal?: AbortSignal): Promise<SearchPathResult> {
-    return this.call("path.search", request, validateSearchPathResult, signal);
+  async searchPath(request: SearchPathRequest, signal?: AbortSignal): Promise<RenderedSearchResult> {
+    return this.call("path.search", request, validateRenderedSearchResult, signal);
   }
 
   private async call<T>(
@@ -536,19 +532,6 @@ function validateStatusSummary(value: unknown): StatusSummary {
   return value as unknown as StatusSummary;
 }
 
-function validateRepository(value: unknown): Repository {
-  if (
-    !isObject(value) ||
-    typeof value.id !== "string" ||
-    typeof value.worktree_root !== "string" ||
-    typeof value.git_common_dir !== "string" ||
-    (value.origin !== undefined && typeof value.origin !== "string")
-  ) {
-    throw invalidResult();
-  }
-  return value as unknown as Repository;
-}
-
 function validateConversation(value: unknown): Conversation {
   if (
     !isObject(value) ||
@@ -564,12 +547,7 @@ function validateConversation(value: unknown): Conversation {
 }
 
 function validateEpisodeFileDetail(value: unknown): EpisodeFileDetail {
-  if (
-    !isObject(value) ||
-    typeof value.repository_id !== "string" ||
-    typeof value.path !== "string" ||
-    typeof value.landed !== "boolean"
-  ) {
+  if (!isObject(value) || typeof value.path !== "string" || typeof value.landed !== "boolean") {
     throw invalidResult();
   }
   return value as unknown as EpisodeFileDetail;
@@ -578,7 +556,6 @@ function validateEpisodeFileDetail(value: unknown): EpisodeFileDetail {
 function validateEpisodeCommitDetail(value: unknown): EpisodeCommitDetail {
   if (
     !isObject(value) ||
-    typeof value.repository_id !== "string" ||
     typeof value.original_sha !== "string" ||
     typeof value.current_sha !== "string"
   ) {
@@ -613,121 +590,99 @@ function validateEpisode(value: unknown): Episode {
   return value as unknown as Episode;
 }
 
-function validateCreateEpisodeResult(value: unknown): CreateEpisodeResult {
+function validateObserveTurnResult(value: unknown): ObserveTurnResult {
   if (!isObject(value) || typeof value.created !== "boolean") throw invalidResult();
-  validateEpisode(value.episode);
-  return value as unknown as CreateEpisodeResult;
-}
-
-function validateSyncRebasesResult(value: unknown): SyncRebasesResult {
-  if (
-    !isObject(value) ||
-    typeof value.repository_id !== "string" ||
-    typeof value.updated_commits !== "number"
-  ) {
+  if (value.episode !== undefined) validateEpisode(value.episode);
+  if (value.current_head_by_worktree !== undefined && !isStringRecord(value.current_head_by_worktree)) {
     throw invalidResult();
   }
-  return value as unknown as SyncRebasesResult;
+  return value as unknown as ObserveTurnResult;
 }
 
-function validatePendingEpisodes(value: unknown): PendingEpisode[] {
+function validateRecordCheckpointResult(value: unknown): RecordCheckpointResult {
+  if (!isObject(value) || typeof value.created !== "boolean") throw invalidResult();
+  validateConversation(value.conversation);
+  if (value.episode !== undefined) validateEpisode(value.episode);
+  return value as unknown as RecordCheckpointResult;
+}
+
+function validatePendingSummaryJobs(value: unknown): PendingSummaryJob[] {
   if (!Array.isArray(value)) throw invalidResult();
   return value.map((item) => {
-    if (!isObject(item) || !Array.isArray(item.entries) || !item.entries.every(isTranscriptEntry)) {
+    if (!isObject(item) || typeof item.prompt !== "string") {
       throw invalidResult();
     }
     validateEpisode(item.episode);
-    return item as unknown as PendingEpisode;
+    return item as unknown as PendingSummaryJob;
   });
 }
 
 function validateReconcileResult(value: unknown): ReconcileResult {
-  if (
-    !isObject(value) ||
-    typeof value.repository_id !== "string" ||
-    typeof value.checked !== "number" ||
-    typeof value.landed !== "number"
-  ) {
+  if (!isObject(value) || typeof value.checked !== "number" || typeof value.landed !== "number") {
     throw invalidResult();
   }
   return value as unknown as ReconcileResult;
 }
 
-function validateFileContexts(value: unknown): FileContext[] {
-  if (!Array.isArray(value)) throw invalidResult();
-  return value.map((context) => {
-    if (!isObject(context) || typeof context.path !== "string" || !Array.isArray(context.episodes)) {
+function validateRenderedFileContext(value: unknown): RenderedFileContext {
+  if (
+    !isObject(value) ||
+    typeof value.path !== "string" ||
+    !Array.isArray(value.episodes) ||
+    typeof value.rendered !== "string"
+  ) {
+    throw invalidResult();
+  }
+  const episodes = value.episodes.map((episode) => {
+    if (
+      !isObject(episode) ||
+      typeof episode.episode_id !== "string" ||
+      typeof episode.ended_at !== "string" ||
+      typeof episode.harness !== "string" ||
+      !isSummaryStatus(episode.summary_status) ||
+      !isVisibilityScope(episode.scope) ||
+      typeof episode.l1 !== "string"
+    ) {
       throw invalidResult();
     }
-    const episodes = context.episodes.map((episode) => {
-      if (
-        !isObject(episode) ||
-        typeof episode.episode_id !== "string" ||
-        typeof episode.ended_at !== "string" ||
-        typeof episode.harness !== "string" ||
-        !isSummaryStatus(episode.summary_status) ||
-        !isVisibilityScope(episode.scope) ||
-        typeof episode.l1 !== "string"
-      ) {
-        throw invalidResult();
-      }
-      return episode as unknown as EpisodeSummary;
-    });
-    return { path: context.path, episodes };
+    return episode as unknown as EpisodeSummary;
   });
+  return { path: value.path, episodes, rendered: value.rendered };
 }
 
-function validateEpisodeDetail(value: unknown): EpisodeDetail {
+function validateRenderedEpisode(value: unknown): RenderedEpisode {
+  if (!isObject(value) || typeof value.rendered !== "string") throw invalidResult();
+  validateEpisode(value.episode);
+  return value as unknown as RenderedEpisode;
+}
+
+function validateRenderedTranscript(value: unknown): RenderedTranscript {
+  if (!isObject(value) || typeof value.rendered !== "string" || !isObject(value.transcript)) {
+    throw invalidResult();
+  }
+  const transcript = value.transcript;
   if (
-    !isObject(value) ||
-    typeof value.episode_id !== "string" ||
-    typeof value.conversation_id !== "string" ||
-    !isConversationKey(value.conversation_key) ||
-    typeof value.harness !== "string" ||
-    !isSummaryStatus(value.summary_status) ||
-    typeof value.l1 !== "string" ||
-    typeof value.l2 !== "string" ||
-    !Array.isArray(value.files) ||
-    typeof value.entry_count !== "number" ||
-    typeof value.started_at !== "string" ||
-    typeof value.ended_at !== "string"
+    typeof transcript.episode_id !== "string" ||
+    !Array.isArray(transcript.entries) ||
+    !transcript.entries.every(isTranscriptEntry) ||
+    typeof transcript.total_count !== "number" ||
+    (transcript.next_offset !== undefined &&
+      (!Number.isInteger(transcript.next_offset) || (transcript.next_offset as number) < 0))
   ) {
     throw invalidResult();
   }
-  value.files.forEach(validateEpisodeFileDetail);
-  if (value.commits !== undefined) {
-    if (!Array.isArray(value.commits)) throw invalidResult();
-    value.commits.forEach(validateEpisodeCommitDetail);
-  }
-  return value as unknown as EpisodeDetail;
+  return value as unknown as RenderedTranscript;
 }
 
-function validateTranscriptView(value: unknown): TranscriptView {
-  if (
-    !isObject(value) ||
-    typeof value.episode_id !== "string" ||
-    !Array.isArray(value.entries) ||
-    !value.entries.every(isTranscriptEntry) ||
-    typeof value.total_count !== "number" ||
-    (value.next_offset !== undefined &&
-      (!Number.isInteger(value.next_offset) || (value.next_offset as number) < 0))
-  ) {
+function validateRenderedSearchResult(value: unknown): RenderedSearchResult {
+  if (!isObject(value) || typeof value.rendered !== "string" || !isObject(value.result)) {
     throw invalidResult();
   }
-  return value as unknown as TranscriptView;
-}
-
-function validateSearchPathResult(value: unknown): SearchPathResult {
-  if (
-    !isObject(value) ||
-    typeof value.repository_id !== "string" ||
-    typeof value.path !== "string" ||
-    typeof value.query !== "string" ||
-    !Array.isArray(value.hits)
-  ) {
+  const result = value.result;
+  if (typeof result.path !== "string" || typeof result.query !== "string" || !Array.isArray(result.hits)) {
     throw invalidResult();
   }
-  for (const hit of value.hits) {
+  for (const hit of result.hits) {
     if (
       !isObject(hit) ||
       typeof hit.episode_id !== "string" ||
@@ -741,7 +696,7 @@ function validateSearchPathResult(value: unknown): SearchPathResult {
       throw invalidResult();
     }
   }
-  return value as unknown as SearchPathResult;
+  return value as unknown as RenderedSearchResult;
 }
 
 function isTranscriptEntry(value: unknown): value is TranscriptEntry {
@@ -775,6 +730,10 @@ function isSummaryStatus(value: unknown): value is SummaryStatus {
 
 function isVisibilityScope(value: unknown): value is VisibilityScope {
   return value === "landed" || value === "branch" || value === "session";
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isObject(value) && Object.values(value).every((v) => typeof v === "string");
 }
 
 function validateStringArray(value: unknown): string[] {

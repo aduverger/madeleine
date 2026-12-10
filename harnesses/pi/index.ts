@@ -7,12 +7,12 @@ import {
   AdapterError,
   binaryInstallMessage,
   type DoctorCheck,
-  type EpisodeDetail,
+  type RenderedEpisode,
+  type RenderedSearchResult,
+  type RenderedTranscript,
   RPCClient,
   type SearchPathRequest,
-  type SearchPathResult,
   type StatusSummary,
-  type TranscriptView,
 } from "./rpc.ts";
 import { registerSearchTool } from "./search-tool.ts";
 import { registerTranscriptTool } from "./transcript-tool.ts";
@@ -21,13 +21,13 @@ import { WorkspaceTracker, type GitRunner } from "./workspace.ts";
 export interface MadeleineClient extends LifecycleClient {
   doctor(repositoryRoot: string): Promise<DoctorCheck[]>;
   status(): Promise<StatusSummary>;
-  getEpisode(episodeID: string, signal?: AbortSignal): Promise<EpisodeDetail>;
+  getEpisode(episodeID: string, signal?: AbortSignal): Promise<RenderedEpisode>;
   getTranscript(
     episodeID: string,
     options?: { query?: string; offset?: number },
     signal?: AbortSignal,
-  ): Promise<TranscriptView>;
-  searchPath(request: SearchPathRequest, signal?: AbortSignal): Promise<SearchPathResult>;
+  ): Promise<RenderedTranscript>;
+  searchPath(request: SearchPathRequest, signal?: AbortSignal): Promise<RenderedSearchResult>;
 }
 
 const requiredDoctorChecks = [

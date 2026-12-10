@@ -16,7 +16,7 @@ func TestGeneratedIDsAreUUIDv7(t *testing.T) {
 		name     string
 		generate func() (string, error)
 	}{
-		{"repository", func() (string, error) { value, err := newRepositoryID(); return string(value), err }},
+		{"repository", func() (string, error) { return newRepositoryID() }},
 		{"conversation", func() (string, error) { value, err := newConversationID(); return string(value), err }},
 		{"episode", func() (string, error) { value, err := newEpisodeID(); return string(value), err }},
 	}

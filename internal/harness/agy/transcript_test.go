@@ -29,7 +29,7 @@ func TestExtractSliceSanitizesAGYTranscript(t *testing.T) {
 		t.Fatalf("write transcript: %v", err)
 	}
 
-	slice, err := ExtractSlice(transcriptPath, -1, 6)
+	slice, err := extractSlice(transcriptPath, -1, 6)
 	if err != nil {
 		t.Fatalf("ExtractSlice failed: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestExtractSliceSanitizesAGYTranscript(t *testing.T) {
 		t.Fatalf("entry[3] = %+v, want write /repo/retry_test.go", slice.Entries[3])
 	}
 
-	checkpoints, err := FindCheckpointsAfter(transcriptPath, -1)
+	checkpoints, err := findCheckpointsAfter(transcriptPath, -1)
 	if err != nil {
 		t.Fatalf("FindCheckpointsAfter failed: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestExtractSliceSanitizesAGYTranscript(t *testing.T) {
 		t.Fatalf("checkpoints = %v, want [7]", checkpoints)
 	}
 
-	nextSlice, err := ExtractSlice(transcriptPath, 7, -1)
+	nextSlice, err := extractSlice(transcriptPath, 7, -1)
 	if err != nil {
 		t.Fatalf("ExtractSlice incremental failed: %v", err)
 	}

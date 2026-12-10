@@ -188,13 +188,11 @@ func (s *Server) callEpisode(ctx context.Context, rawArgs json.RawMessage) toolC
 		return toolError("episode_id is required")
 	}
 
-	detail, err := s.service.GetEpisode(ctx, madeleine.EpisodeRequest{
-		EpisodeID: madeleine.EpisodeID(strings.TrimSpace(args.EpisodeID)),
-	})
+	episode, err := s.service.GetEpisode(ctx, madeleine.EpisodeID(strings.TrimSpace(args.EpisodeID)))
 	if err != nil {
 		return toolError(friendlyToolError(err))
 	}
-	return toolText(format.RenderEpisode(detail))
+	return toolText(format.RenderEpisode(episode))
 }
 
 func (s *Server) callTranscript(ctx context.Context, rawArgs json.RawMessage) toolCallResult {

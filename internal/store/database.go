@@ -21,7 +21,10 @@ const (
 	maxOpenConnections = 4
 )
 
-var ErrBusy = errors.New("database is busy")
+var (
+	ErrBusy     = errors.New("database is busy")
+	ErrConflict = errors.New("conflict")
+)
 
 type DB struct {
 	db        *sql.DB

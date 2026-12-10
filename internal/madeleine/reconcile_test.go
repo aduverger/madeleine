@@ -29,12 +29,15 @@ func TestRebasePatchIDAndGitHubSquashMerge(t *testing.T) {
 	}
 	defer service.Close()
 
-	created, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
-		ConversationKey: ConversationKey{Harness: HarnessPi, ExternalID: "conv-rebase"},
-		BoundaryCursor:  "c1",
-		Entries:         sampleEntries("Implemented Feature() with deterministic return."),
-		Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "feat.go", BaseSHA: baseSHA}},
-		Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: origSHA}},
+	conv := ConversationKey{Harness: HarnessPi, ExternalID: "conv-rebase"}
+	created, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: conv,
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "c1",
+			Entries:        sampleEntries("Implemented Feature() with deterministic return."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "feat.go"}},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -53,12 +56,15 @@ func TestRebasePatchIDAndGitHubSquashMerge(t *testing.T) {
 		t.Fatal("rebase did not change commit SHA")
 	}
 
-	syncRes, err := service.SyncRebases(ctx, SyncRebasesRequest{RepositoryRoot: repo})
+	syncRes, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: conv,
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: origSHA}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if syncRes.UpdatedCommits != 1 {
-		t.Fatalf("SyncRebases = %#v, want UpdatedCommits=1", syncRes)
+	if syncRes.RebasedCommits != 1 || syncRes.Created {
+		t.Fatalf("ObserveTurn rebase = %#v, want RebasedCommits=1 Created=false", syncRes)
 	}
 
 	// Verify no duplicate Episode was created and Tier 2 visibility is preserved!
@@ -69,11 +75,11 @@ func TestRebasePatchIDAndGitHubSquashMerge(t *testing.T) {
 	if status.PendingEpisodes != 1 || status.PublishedEpisodes != 0 {
 		t.Fatalf("status after rebase = %#v, want 1 episode total", status)
 	}
-	ctxBranch, err := service.ContextForPaths(ctx, ContextRequest{RepositoryRoot: repo, Paths: []string{"feat.go"}})
+	ctxBranch, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "feat.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ctxBranch[0].Episodes) != 1 || ctxBranch[0].Episodes[0].EpisodeID != created.Episode.ID || ctxBranch[0].Episodes[0].Scope != ScopeBranch {
+	if len(ctxBranch.Episodes) != 1 || ctxBranch.Episodes[0].EpisodeID != created.Episode.ID || ctxBranch.Episodes[0].Scope != ScopeBranch {
 		t.Fatalf("Tier 2 after rebase = %#v", ctxBranch)
 	}
 
@@ -96,7 +102,7 @@ case "$endpoint" in
 esac
 `, rebasedSHA, squashSHA))
 
-	rec, err := service.ReconcileRepository(ctx, ReconcileRepositoryRequest{RepositoryRoot: repo})
+	rec, err := service.ReconcileRepository(ctx, repo, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,11 +110,11 @@ esac
 		t.Fatalf("ReconcileRepository = %#v, want Landed=1", rec)
 	}
 
-	ctxMain, err := service.ContextForPaths(ctx, ContextRequest{RepositoryRoot: repo, Paths: []string{"feat.go"}})
+	ctxMain, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "feat.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ctxMain[0].Episodes) != 1 || ctxMain[0].Episodes[0].Scope != ScopeLanded {
+	if len(ctxMain.Episodes) != 1 || ctxMain.Episodes[0].Scope != ScopeLanded {
 		t.Fatalf("Tier 3 after squash merge = %#v", ctxMain)
 	}
 }
@@ -130,12 +136,15 @@ func TestConflictResolvedRebaseAndAmendWithNewEdits(t *testing.T) {
 	}
 	defer service.Close()
 
-	ep1, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
-		ConversationKey: ConversationKey{Harness: HarnessPi, ExternalID: "conv-conflict"},
-		BoundaryCursor:  "ep-1",
-		Entries:         sampleEntries("Changed line1 on feature branch."),
-		Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "shared.txt"}},
-		Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: origSHA}},
+	conv := ConversationKey{Harness: HarnessPi, ExternalID: "conv-conflict"}
+	ep1, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: conv,
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "ep-1",
+			Entries:        sampleEntries("Changed line1 on feature branch."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "shared.txt"}},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -149,17 +158,19 @@ func TestConflictResolvedRebaseAndAmendWithNewEdits(t *testing.T) {
 
 	// Rebase with conflict resolution (changes patch-id, preserves author_email + author_date + subject).
 	git(t, repo, "checkout", "feat/conflict")
-	// Simulate conflict-resolved rebase commit with same author metadata & subject.
 	git(t, repo, "reset", "--hard", "origin/main")
 	writeRepoFile(t, repo, "shared.txt", "line1-main+feat\nline2\n")
 	resolvedSHA := commitRepo(t, repo, "feat: update shared line", "2026-01-02T10:00:00Z")
 
-	syncRes, err := service.SyncRebases(ctx, SyncRebasesRequest{RepositoryRoot: repo})
+	syncRes, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: conv,
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: origSHA}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if syncRes.UpdatedCommits != 1 {
-		t.Fatalf("SyncRebases conflict-resolved = %#v, want UpdatedCommits=1", syncRes)
+	if syncRes.RebasedCommits != 1 {
+		t.Fatalf("ObserveTurn conflict-resolved = %#v, want RebasedCommits=1", syncRes)
 	}
 
 	// In-session git commit --amend adding extra.txt: must link BOTH ep1 and ep2 to amendedSHA!
@@ -171,12 +182,14 @@ func TestConflictResolvedRebaseAndAmendWithNewEdits(t *testing.T) {
 		t.Fatal("amend did not change SHA")
 	}
 
-	ep2, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
-		ConversationKey: ConversationKey{Harness: HarnessPi, ExternalID: "conv-conflict"},
-		BoundaryCursor:  "ep-2",
-		Entries:         sampleEntries("Added extra.txt in amended commit."),
-		Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "extra.txt"}},
-		Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: amendedSHA}},
+	ep2, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: conv,
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: resolvedSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "ep-2",
+			Entries:        sampleEntries("Added extra.txt in amended commit."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "extra.txt"}},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +199,7 @@ func TestConflictResolvedRebaseAndAmendWithNewEdits(t *testing.T) {
 	}
 
 	// Both ep1 (shared.txt) and ep2 (extra.txt) should now point to amendedSHA and be visible on branch.
-	d1, err := service.GetEpisode(ctx, EpisodeRequest{EpisodeID: ep1.Episode.ID})
+	d1, err := service.GetEpisode(ctx, ep1.Episode.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,21 +207,22 @@ func TestConflictResolvedRebaseAndAmendWithNewEdits(t *testing.T) {
 		t.Fatalf("ep1 commit = %#v, want CurrentSHA=%s", d1.Commits, amendedSHA)
 	}
 
-	ctxBoth, err := service.ContextForPaths(ctx, ContextRequest{
-		RepositoryRoot: repo,
-		Paths:          []string{"shared.txt", "extra.txt"},
-	})
+	ctxShared, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "shared.txt"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ctxBoth[0].Episodes) != 1 || ctxBoth[0].Episodes[0].EpisodeID != ep1.Episode.ID ||
-		len(ctxBoth[1].Episodes) != 1 || ctxBoth[1].Episodes[0].EpisodeID != ep2.Episode.ID {
-		t.Fatalf("ctxBoth = %#v", ctxBoth)
+	ctxExtra, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "extra.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ctxShared.Episodes) != 1 || ctxShared.Episodes[0].EpisodeID != ep1.Episode.ID ||
+		len(ctxExtra.Episodes) != 1 || ctxExtra.Episodes[0].EpisodeID != ep2.Episode.ID {
+		t.Fatalf("ctxShared = %#v, ctxExtra = %#v", ctxShared, ctxExtra)
 	}
 
 	// Direct fast-forward landing on origin/main lands both episodes.
 	setOriginHead(t, repo, "main", amendedSHA)
-	rec, err := service.ReconcileRepository(ctx, ReconcileRepositoryRequest{RepositoryRoot: repo})
+	rec, err := service.ReconcileRepository(ctx, repo, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +239,7 @@ func TestExternalRebaseBranchFallbackReusedBranchAndRevertedFile(t *testing.T) {
 	baseSHA := commitRepo(t, repo, "base", "2026-01-01T10:00:00Z")
 	setOriginHead(t, repo, "main", baseSHA)
 
-	// Episode on feat/work edits kept.go and reverted.go; never runs SyncRebases after external rebase.
+	// Episode on feat/work edits kept.go and reverted.go; never runs rebase sync after external rebase.
 	git(t, repo, "checkout", "-b", "feat/work")
 	writeRepoFile(t, repo, "kept.go", "package main\nfunc Kept() {}\n")
 	writeRepoFile(t, repo, "reverted.go", "package main\nfunc Temp() {}\n")
@@ -237,15 +251,17 @@ func TestExternalRebaseBranchFallbackReusedBranchAndRevertedFile(t *testing.T) {
 	}
 	defer service.Close()
 
-	epKept, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+	epKept, err := service.ObserveTurn(ctx, ObserveTurnRequest{
 		ConversationKey: ConversationKey{Harness: HarnessAGY, ExternalID: "conv-ext"},
-		BoundaryCursor:  "ep-kept",
-		Entries:         sampleEntries("Edited kept.go and reverted.go."),
-		Files: []EpisodeFileInput{
-			{RepositoryRoot: repo, Path: "kept.go"},
-			{RepositoryRoot: repo, Path: "reverted.go"},
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "ep-kept",
+			Entries:        sampleEntries("Edited kept.go and reverted.go."),
+			Files: []EpisodeFileInput{
+				{RepositoryRoot: repo, Path: "kept.go"},
+				{RepositoryRoot: repo, Path: "reverted.go"},
+			},
 		},
-		Commits: []EpisodeCommitInput{{RepositoryRoot: repo, SHA: origSHA}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -254,13 +270,15 @@ func TestExternalRebaseBranchFallbackReusedBranchAndRevertedFile(t *testing.T) {
 	// Second Episode on a reused branch name with DIFFERENT author/subject that must NOT false-positive.
 	git(t, repo, "checkout", "-b", "feat/reused", baseSHA)
 	writeRepoFile(t, repo, "other.go", "package main\nfunc Other() {}\n")
-	reusedSHA := commitRepo(t, repo, "feat: unrelated old work", "2026-01-02T11:00:00Z")
-	epReused, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+	commitRepo(t, repo, "feat: unrelated old work", "2026-01-02T11:00:00Z")
+	epReused, err := service.ObserveTurn(ctx, ObserveTurnRequest{
 		ConversationKey: ConversationKey{Harness: HarnessAGY, ExternalID: "conv-reused"},
-		BoundaryCursor:  "ep-reused",
-		Entries:         sampleEntries("Edited other.go on reused branch."),
-		Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "other.go"}},
-		Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: reusedSHA}},
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "ep-reused",
+			Entries:        sampleEntries("Edited other.go on reused branch."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "other.go"}},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -297,7 +315,7 @@ case "$endpoint" in
 esac
 `, origSHA, squashSHA, squashSHA))
 
-	rec, err := service.ReconcileRepository(ctx, ReconcileRepositoryRequest{RepositoryRoot: repo})
+	rec, err := service.ReconcileRepository(ctx, repo, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,21 +325,26 @@ esac
 
 	// Verify kept.go landed (visible on main), reverted.go stayed landed=0 (hidden on main),
 	// and reused branch episode did NOT false-positive!
-	ctxMain, err := service.ContextForPaths(ctx, ContextRequest{
-		RepositoryRoot: repo,
-		Paths:          []string{"kept.go", "reverted.go", "other.go"},
-	})
+	ctxKept, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "kept.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ctxMain[0].Episodes) != 1 || ctxMain[0].Episodes[0].EpisodeID != epKept.Episode.ID || ctxMain[0].Episodes[0].Scope != ScopeLanded {
-		t.Fatalf("kept.go episodes = %#v", ctxMain[0].Episodes)
+	ctxReverted, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "reverted.go"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(ctxMain[1].Episodes) != 0 {
-		t.Fatalf("reverted.go must stay landed=0, got %#v", ctxMain[1].Episodes)
+	ctxOther, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "other.go"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(ctxMain[2].Episodes) != 0 {
-		t.Fatalf("reused branch %s must NOT false-positive, got %#v", epReused.Episode.ID, ctxMain[2].Episodes)
+	if len(ctxKept.Episodes) != 1 || ctxKept.Episodes[0].EpisodeID != epKept.Episode.ID || ctxKept.Episodes[0].Scope != ScopeLanded {
+		t.Fatalf("kept.go episodes = %#v", ctxKept.Episodes)
+	}
+	if len(ctxReverted.Episodes) != 0 {
+		t.Fatalf("reverted.go must stay landed=0, got %#v", ctxReverted.Episodes)
+	}
+	if len(ctxOther.Episodes) != 0 {
+		t.Fatalf("reused branch %s must NOT false-positive, got %#v", epReused.Episode.ID, ctxOther.Episodes)
 	}
 }
 
@@ -330,8 +353,10 @@ func TestReconcileFailsOpenSilently(t *testing.T) {
 
 	t.Run("missing origin HEAD", func(t *testing.T) {
 		repo := newTestGitRepository(t, "https://github.com/acme/no-origin-head.git")
+		writeRepoFile(t, repo, "base.go", "package base\n")
+		base := commitRepo(t, repo, "base", "2026-01-01T10:00:00Z")
 		writeRepoFile(t, repo, "a.go", "package a\n")
-		sha := commitRepo(t, repo, "feat: a", "2026-01-02T10:00:00Z")
+		commitRepo(t, repo, "feat: a", "2026-01-02T10:00:00Z")
 
 		service, err := Open(ctx, Options{Home: t.TempDir()})
 		if err != nil {
@@ -339,17 +364,19 @@ func TestReconcileFailsOpenSilently(t *testing.T) {
 		}
 		defer service.Close()
 
-		if _, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+		if _, err := service.ObserveTurn(ctx, ObserveTurnRequest{
 			ConversationKey: ConversationKey{Harness: HarnessPi, ExternalID: "c1"},
-			BoundaryCursor:  "b1",
-			Entries:         sampleEntries("work"),
-			Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
-			Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha}},
+			Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: base}},
+			Slice: &TurnSlice{
+				BoundaryCursor: "b1",
+				Entries:        sampleEntries("work"),
+				Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
+			},
 		}); err != nil {
 			t.Fatal(err)
 		}
 
-		res, err := service.ReconcileRepository(ctx, ReconcileRepositoryRequest{RepositoryRoot: repo})
+		res, err := service.ReconcileRepository(ctx, repo, 0)
 		if err != nil || res.Landed != 0 {
 			t.Fatalf("missing origin/HEAD reconcile = (%#v, %v)", res, err)
 		}
@@ -362,7 +389,7 @@ func TestReconcileFailsOpenSilently(t *testing.T) {
 		setOriginHead(t, repo, "main", base)
 		git(t, repo, "checkout", "-b", "feat/x")
 		writeRepoFile(t, repo, "a.go", "package a // x\n")
-		sha := commitRepo(t, repo, "feat: x", "2026-01-02T10:00:00Z")
+		commitRepo(t, repo, "feat: x", "2026-01-02T10:00:00Z")
 
 		service, err := Open(ctx, Options{Home: t.TempDir()})
 		if err != nil {
@@ -370,17 +397,19 @@ func TestReconcileFailsOpenSilently(t *testing.T) {
 		}
 		defer service.Close()
 
-		if _, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+		if _, err := service.ObserveTurn(ctx, ObserveTurnRequest{
 			ConversationKey: ConversationKey{Harness: HarnessPi, ExternalID: "c2"},
-			BoundaryCursor:  "b2",
-			Entries:         sampleEntries("work"),
-			Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
-			Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha}},
+			Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: base}},
+			Slice: &TurnSlice{
+				BoundaryCursor: "b2",
+				Entries:        sampleEntries("work"),
+				Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
+			},
 		}); err != nil {
 			t.Fatal(err)
 		}
 
-		res, err := service.ReconcileRepository(ctx, ReconcileRepositoryRequest{RepositoryRoot: repo})
+		res, err := service.ReconcileRepository(ctx, repo, 0)
 		if err != nil || res.Checked != 1 || res.Landed != 0 {
 			t.Fatalf("non-GitHub reconcile = (%#v, %v)", res, err)
 		}
@@ -393,7 +422,7 @@ func TestReconcileFailsOpenSilently(t *testing.T) {
 		setOriginHead(t, repo, "main", base)
 		git(t, repo, "checkout", "-b", "feat/y")
 		writeRepoFile(t, repo, "a.go", "package a // y\n")
-		sha := commitRepo(t, repo, "feat: y", "2026-01-02T10:00:00Z")
+		commitRepo(t, repo, "feat: y", "2026-01-02T10:00:00Z")
 
 		service, err := Open(ctx, Options{Home: t.TempDir()})
 		if err != nil {
@@ -401,18 +430,20 @@ func TestReconcileFailsOpenSilently(t *testing.T) {
 		}
 		defer service.Close()
 
-		if _, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+		if _, err := service.ObserveTurn(ctx, ObserveTurnRequest{
 			ConversationKey: ConversationKey{Harness: HarnessPi, ExternalID: "c3"},
-			BoundaryCursor:  "b3",
-			Entries:         sampleEntries("work"),
-			Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
-			Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha}},
+			Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: base}},
+			Slice: &TurnSlice{
+				BoundaryCursor: "b3",
+				Entries:        sampleEntries("work"),
+				Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
+			},
 		}); err != nil {
 			t.Fatal(err)
 		}
 
 		installFakeGH(t, "#!/bin/sh\necho 'HTTP 401: Bad credentials' >&2\nexit 1\n")
-		res, err := service.ReconcileRepository(ctx, ReconcileRepositoryRequest{RepositoryRoot: repo})
+		res, err := service.ReconcileRepository(ctx, repo, 0)
 		if err != nil || res.Checked != 1 || res.Landed != 0 {
 			t.Fatalf("gh auth failure reconcile = (%#v, %v)", res, err)
 		}
@@ -425,7 +456,7 @@ func TestReconcileFailsOpenSilently(t *testing.T) {
 		setOriginHead(t, repo, "main", base)
 		git(t, repo, "checkout", "-b", "feat/z")
 		writeRepoFile(t, repo, "a.go", "package a // z\n")
-		sha := commitRepo(t, repo, "feat: z", "2026-01-02T10:00:00Z")
+		commitRepo(t, repo, "feat: z", "2026-01-02T10:00:00Z")
 
 		service, err := Open(ctx, Options{Home: t.TempDir()})
 		if err != nil {
@@ -433,19 +464,19 @@ func TestReconcileFailsOpenSilently(t *testing.T) {
 		}
 		defer service.Close()
 
-		if _, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+		if _, err := service.ObserveTurn(ctx, ObserveTurnRequest{
 			ConversationKey: ConversationKey{Harness: HarnessPi, ExternalID: "c4"},
-			BoundaryCursor:  "b4",
-			Entries:         sampleEntries("work"),
-			Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
-			Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha}},
+			Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: base}},
+			Slice: &TurnSlice{
+				BoundaryCursor: "b4",
+				Entries:        sampleEntries("work"),
+				Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
+			},
 		}); err != nil {
 			t.Fatal(err)
 		}
 
 		// Provide only git on PATH (no gh).
-		gitPath := gitOutput(t, repo, "--exec-path")
-		_ = gitPath
 		gitBin, err := exec.LookPath("git")
 		if err != nil {
 			t.Fatal(err)
@@ -456,7 +487,7 @@ func TestReconcileFailsOpenSilently(t *testing.T) {
 		}
 		t.Setenv("PATH", onlyGitDir)
 
-		res, err := service.ReconcileRepository(ctx, ReconcileRepositoryRequest{RepositoryRoot: repo})
+		res, err := service.ReconcileRepository(ctx, repo, 0)
 		if err != nil || res.Checked != 1 || res.Landed != 0 {
 			t.Fatalf("missing gh reconcile = (%#v, %v)", res, err)
 		}
@@ -473,7 +504,7 @@ func installFakeGH(t *testing.T, script string) {
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-func TestSyncRebasesDoesNotLinkUncommittedEpisodeToHistoricalOrRebasedCommits(t *testing.T) {
+func TestObserveTurnDoesNotLinkUncommittedEpisodeToHistoricalOrRebasedCommits(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -495,26 +526,30 @@ func TestSyncRebasesDoesNotLinkUncommittedEpisodeToHistoricalOrRebasedCommits(t 
 	defer service.Close()
 
 	conv := ConversationKey{Harness: HarnessPi, ExternalID: "conv-safe"}
-	if _, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+	if _, err := service.ObserveTurn(ctx, ObserveTurnRequest{
 		ConversationKey: conv,
-		BoundaryCursor:  "ep-1",
-		StartedAt:       time.Date(2026, 1, 2, 9, 55, 0, 0, time.UTC),
-		EndedAt:         time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC),
-		Entries:         sampleEntries("Committed C0."),
-		Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
-		Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: c0SHA}},
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "ep-1",
+			StartedAt:      time.Date(2026, 1, 2, 9, 55, 0, 0, time.UTC),
+			EndedAt:        time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC),
+			Entries:        sampleEntries("Committed C0."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	// Uncommitted Tier 1 Episode E2 later edits a.go (e.g., compacted before committing).
-	ep2, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+	ep2, err := service.RecordCheckpoint(ctx, RecordCheckpointRequest{
 		ConversationKey: conv,
-		BoundaryCursor:  "ep-2",
-		StartedAt:       time.Date(2026, 1, 2, 11, 0, 0, 0, time.UTC),
-		EndedAt:         time.Date(2026, 1, 2, 11, 5, 0, 0, time.UTC),
-		Entries:         sampleEntries("Uncommitted Tier 1 draft on a.go."),
-		Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "ep-2",
+			StartedAt:      time.Date(2026, 1, 2, 11, 0, 0, 0, time.UTC),
+			EndedAt:        time.Date(2026, 1, 2, 11, 5, 0, 0, time.UTC),
+			Entries:        sampleEntries("Uncommitted Tier 1 draft on a.go."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -530,19 +565,18 @@ func TestSyncRebasesDoesNotLinkUncommittedEpisodeToHistoricalOrRebasedCommits(t 
 	git(t, repo, "rebase", "origin/main")
 	rebasedC0 := gitOutput(t, repo, "rev-parse", "HEAD")
 
-	// SyncRebases with rebasedC0 must update E1's commit SHA and MUST NOT link uncommitted E2!
-	syncRebaseRes, err := service.SyncRebases(ctx, SyncRebasesRequest{
-		RepositoryRoot:  repo,
-		ConversationKey: &conv,
-		CommitSHAs:      []string{rebasedC0},
+	// ObserveTurn after rebase must update E1's commit SHA and MUST NOT link uncommitted E2!
+	syncRebaseRes, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: conv,
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: c0SHA}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if syncRebaseRes.UpdatedCommits != 1 || syncRebaseRes.LinkedEpisodes != 0 {
-		t.Fatalf("rebase sync = %#v, want UpdatedCommits=1 LinkedEpisodes=0", syncRebaseRes)
+	if syncRebaseRes.RebasedCommits != 1 || syncRebaseRes.LinkedEpisodes != 0 {
+		t.Fatalf("rebase sync = %#v, want RebasedCommits=1 LinkedEpisodes=0", syncRebaseRes)
 	}
-	detailBeforeCommit, err := service.GetEpisode(ctx, EpisodeRequest{EpisodeID: ep2.Episode.ID})
+	detailBeforeCommit, err := service.GetEpisode(ctx, ep2.Episode.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,13 +584,12 @@ func TestSyncRebasesDoesNotLinkUncommittedEpisodeToHistoricalOrRebasedCommits(t 
 		t.Fatalf("uncommitted E2 was wrongly linked during rebase: %#v", detailBeforeCommit.Commits)
 	}
 
-	// Now user actually commits E2's edits on a.go -> passing newCommitSHA links E2!
+	// Now user actually commits E2's edits on a.go -> ObserveTurn links E2!
 	writeRepoFile(t, repo, "a.go", "package a // e2 committed\n")
 	newCommitSHA := commitRepo(t, repo, "feat: commit e2 draft", "2026-01-04T10:00:00Z")
-	syncCommitRes, err := service.SyncRebases(ctx, SyncRebasesRequest{
-		RepositoryRoot:  repo,
-		ConversationKey: &conv,
-		CommitSHAs:      []string{newCommitSHA},
+	syncCommitRes, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: conv,
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: rebasedC0}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -564,7 +597,7 @@ func TestSyncRebasesDoesNotLinkUncommittedEpisodeToHistoricalOrRebasedCommits(t 
 	if syncCommitRes.LinkedEpisodes != 1 {
 		t.Fatalf("commit sync = %#v, want LinkedEpisodes=1", syncCommitRes)
 	}
-	detailAfterCommit, err := service.GetEpisode(ctx, EpisodeRequest{EpisodeID: ep2.Episode.ID})
+	detailAfterCommit, err := service.GetEpisode(ctx, ep2.Episode.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -85,6 +85,7 @@ linters:
           allow:
             - "$gostd"
             - "github.com/aduverger/madeleine/internal/madeleine"
+            - "github.com/aduverger/madeleine/internal/format"
           deny:
             - pkg: "os/exec"
               desc: "rpc must not execute subprocesses"

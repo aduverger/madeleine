@@ -16,46 +16,49 @@ const (
 	searchEligibleLimit = 0
 )
 
-func (s *Service) ContextForPaths(ctx context.Context, request ContextRequest) ([]FileContext, error) {
-	firstPath := ""
-	if len(request.Paths) > 0 {
-		firstPath = request.Paths[0]
+func (s *Service) ContextForPath(ctx context.Context, request ContextRequest) (FileContext, error) {
+	if strings.TrimSpace(request.Path) == "" {
+		return FileContext{}, wrapError("get context for path", "", ErrInvalidState)
 	}
-	repoID, worktreeRoot, err := s.resolveReadRepository(
-		ctx, request.RepositoryID, request.RepositoryRoot, firstPath,
+
+	repo, err := s.resolveRepository(ctx, request.RepositoryRoot, request.Path)
+	if err != nil {
+		return FileContext{}, err
+	}
+
+	normalizedPath, err := repopath.Normalize(repo.worktreeRoot, request.Path)
+	if err != nil {
+		return FileContext{}, err
+	}
+
+	summaries, err := s.eligibleEpisodesForPath(
+		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey, maxEpisodesPerPath,
 	)
 	if err != nil {
-		return nil, err
+		return FileContext{}, wrapError("get context for path", normalizedPath, err)
 	}
 
-	contexts, indexByPath, err := normalizeContextPaths(worktreeRoot, request.Paths)
-	if err != nil {
-		return nil, err
-	}
-	if len(contexts) == 0 {
-		return contexts, nil
-	}
-
-	paths := make([]string, len(contexts))
-	for i, fc := range contexts {
-		paths[i] = fc.Path
-	}
-
-	eligibleByPath, err := s.eligibleEpisodesForPaths(
-		ctx, repoID, worktreeRoot, paths, request.ConversationKey, request.HeadSHA, maxEpisodesPerPath,
-	)
-	if err != nil {
-		return nil, wrapError("get context for paths", worktreeRoot, err)
-	}
-
-	for path, summaries := range eligibleByPath {
-		idx, exists := indexByPath[path]
-		if !exists {
-			continue
+	if len(request.ExcludeEpisodeIDs) > 0 && len(summaries) > 0 {
+		excluded := make(map[EpisodeID]bool, len(request.ExcludeEpisodeIDs))
+		for _, id := range request.ExcludeEpisodeIDs {
+			excluded[id] = true
 		}
-		contexts[idx].Episodes = summaries
+		filtered := make([]EpisodeSummary, 0, len(summaries))
+		for _, ep := range summaries {
+			if !excluded[ep.EpisodeID] {
+				filtered = append(filtered, ep)
+			}
+		}
+		summaries = filtered
 	}
-	return contexts, nil
+	if summaries == nil {
+		summaries = []EpisodeSummary{}
+	}
+
+	return FileContext{
+		Path:     normalizedPath,
+		Episodes: summaries,
+	}, nil
 }
 
 func (s *Service) SearchPath(ctx context.Context, request SearchPathRequest) (SearchPathResult, error) {
@@ -64,33 +67,28 @@ func (s *Service) SearchPath(ctx context.Context, request SearchPathRequest) (Se
 		return SearchPathResult{}, wrapError("search path", request.Path, ErrInvalidState)
 	}
 
-	repoID, worktreeRoot, err := s.resolveReadRepository(
-		ctx, request.RepositoryID, request.RepositoryRoot, request.Path,
-	)
+	repo, err := s.resolveRepository(ctx, request.RepositoryRoot, request.Path)
 	if err != nil {
 		return SearchPathResult{}, err
 	}
 
-	normalizedPath, err := repopath.Normalize(worktreeRoot, request.Path)
+	normalizedPath, err := repopath.Normalize(repo.worktreeRoot, request.Path)
 	if err != nil {
 		return SearchPathResult{}, err
 	}
 
-	eligibleByPath, err := s.eligibleEpisodesForPaths(
-		ctx, repoID, worktreeRoot, []string{normalizedPath},
-		request.ConversationKey, request.HeadSHA, searchEligibleLimit,
+	eligible, err := s.eligibleEpisodesForPath(
+		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey, searchEligibleLimit,
 	)
 	if err != nil {
 		return SearchPathResult{}, wrapError("search path", normalizedPath, err)
 	}
 
-	eligible := eligibleByPath[normalizedPath]
 	if len(eligible) == 0 {
 		return SearchPathResult{
-			RepositoryID: repoID,
-			Path:         normalizedPath,
-			Query:        query,
-			Hits:         []SearchHit{},
+			Path:  normalizedPath,
+			Query: query,
+			Hits:  []SearchHit{},
 		}, nil
 	}
 
@@ -125,22 +123,18 @@ func (s *Service) SearchPath(ctx context.Context, request SearchPathRequest) (Se
 	}
 
 	return SearchPathResult{
-		RepositoryID: repoID,
-		Path:         normalizedPath,
-		Query:        query,
-		Hits:         hits,
+		Path:  normalizedPath,
+		Query: query,
+		Hits:  hits,
 	}, nil
 }
 
-func (s *Service) eligibleEpisodesForPaths(
+func (s *Service) eligibleEpisodesForPath(
 	ctx context.Context,
-	repoID RepositoryID,
-	worktreeRoot string,
-	paths []string,
+	repoID, worktreeRoot, path string,
 	callerKey *ConversationKey,
-	callerHeadSHA string,
-	limitPerPath int,
-) (map[string][]EpisodeSummary, error) {
+	limit int,
+) ([]EpisodeSummary, error) {
 	var (
 		callerConversationID  string
 		callerCompactionEpoch int
@@ -158,15 +152,15 @@ func (s *Service) eligibleEpisodesForPaths(
 		}
 	}
 
-	landedCandidates, err := s.database.LandedEpisodesForPaths(
-		ctx, string(repoID), paths, callerConversationID, callerCompactionEpoch, limitPerPath,
+	landedCandidates, err := s.database.LandedEpisodesForPath(
+		ctx, repoID, path, callerConversationID, callerCompactionEpoch, limit,
 	)
 	if err != nil {
 		return nil, err
 	}
 
-	unlandedCandidates, err := s.database.UnlandedCandidatesForPaths(
-		ctx, string(repoID), paths, callerConversationID, callerCompactionEpoch,
+	unlandedCandidates, err := s.database.UnlandedCandidatesForPath(
+		ctx, repoID, path, callerConversationID, callerCompactionEpoch,
 	)
 	if err != nil {
 		return nil, err
@@ -190,15 +184,15 @@ func (s *Service) eligibleEpisodesForPaths(
 		for id := range needCommitsSet {
 			ids = append(ids, id)
 		}
-		commitsByEpisode, err = s.database.CommitsForEpisodesInRepo(ctx, string(repoID), ids)
+		commitsByEpisode, err = s.database.CommitsForEpisodesInRepo(ctx, repoID, ids)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	// Lazily resolve HEAD and cache ancestry checks ONLY when unlanded committed candidates exist.
-	headSHA := strings.TrimSpace(callerHeadSHA)
-	headResolved := headSHA != ""
+	headSHA := ""
+	headResolved := false
 	ancestorCache := make(map[string]bool)
 	isBranchAncestor := func(commits []store.EpisodeCommitRecord) bool {
 		if len(commits) == 0 {
@@ -232,14 +226,9 @@ func (s *Service) eligibleEpisodesForPaths(
 		return false
 	}
 
-	resultByPath := make(map[string][]EpisodeSummary, len(paths))
-	seenByPath := make(map[string]map[string]bool, len(paths))
+	var result []EpisodeSummary
+	seen := make(map[string]bool)
 	appendSummary := func(c store.PathEpisodeCandidate, scope VisibilityScope) {
-		seen, exists := seenByPath[c.Path]
-		if !exists {
-			seen = make(map[string]bool)
-			seenByPath[c.Path] = seen
-		}
 		if seen[c.EpisodeID] {
 			return
 		}
@@ -253,7 +242,7 @@ func (s *Service) eligibleEpisodesForPaths(
 			l1 = pendingL1Fallback(commitsByEpisode[c.EpisodeID])
 		}
 
-		resultByPath[c.Path] = append(resultByPath[c.Path], EpisodeSummary{
+		result = append(result, EpisodeSummary{
 			EpisodeID:     EpisodeID(c.EpisodeID),
 			EndedAt:       c.EndedAt,
 			Harness:       Harness(c.Harness),
@@ -282,34 +271,14 @@ func (s *Service) eligibleEpisodesForPaths(
 		}
 	}
 
-	for path, list := range resultByPath {
-		sort.Slice(list, func(i, j int) bool {
-			if !list[i].EndedAt.Equal(list[j].EndedAt) {
-				return list[i].EndedAt.After(list[j].EndedAt)
-			}
-			return list[i].EpisodeID > list[j].EpisodeID
-		})
-		if limitPerPath > 0 && len(list) > limitPerPath {
-			list = list[:limitPerPath]
+	sort.Slice(result, func(i, j int) bool {
+		if !result[i].EndedAt.Equal(result[j].EndedAt) {
+			return result[i].EndedAt.After(result[j].EndedAt)
 		}
-		resultByPath[path] = list
+		return result[i].EpisodeID > result[j].EpisodeID
+	})
+	if limit > 0 && len(result) > limit {
+		result = result[:limit]
 	}
-	return resultByPath, nil
-}
-
-func normalizeContextPaths(worktreeRoot string, requestedPaths []string) ([]FileContext, map[string]int, error) {
-	contexts := make([]FileContext, 0, len(requestedPaths))
-	contextIndexByPath := make(map[string]int, len(requestedPaths))
-	for _, requestedPath := range requestedPaths {
-		path, err := repopath.Normalize(worktreeRoot, requestedPath)
-		if err != nil {
-			return nil, nil, err
-		}
-		if _, exists := contextIndexByPath[path]; exists {
-			continue
-		}
-		contextIndexByPath[path] = len(contexts)
-		contexts = append(contexts, FileContext{Path: path, Episodes: []EpisodeSummary{}})
-	}
-	return contexts, contextIndexByPath, nil
+	return result, nil
 }

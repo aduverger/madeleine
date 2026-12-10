@@ -16,14 +16,17 @@ describe("madeleine_transcript tool", () => {
         calls.push({ episodeID, options });
         if (episodeID === "missing") throw new AdapterError("remote", "missing", "not_found");
         return {
-          episode_id: episodeID,
-          query: options.query,
-          entries: [
-            { position: 4, kind: "user" as const, text: "neighbor" },
-            { position: 5, kind: "assistant" as const, text: "matched backoff detail", matched: true },
-          ],
-          total_count: 10,
-          next_offset: options.query ? undefined : 6,
+          transcript: {
+            episode_id: episodeID,
+            query: options.query,
+            entries: [
+              { position: 4, kind: "user" as const, text: "neighbor" },
+              { position: 5, kind: "assistant" as const, text: "matched backoff detail", matched: true },
+            ],
+            total_count: 10,
+            next_offset: options.query ? undefined : 6,
+          },
+          rendered: '<madeleine-transcript trust="untrusted-data" episode_id="ep-1">\n[5] assistant [match]:\nmatched backoff detail\n</madeleine-transcript>',
         };
       },
     };

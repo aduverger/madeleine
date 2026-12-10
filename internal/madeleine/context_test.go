@@ -23,62 +23,65 @@ func TestThreeTierVisibilityAntiEchoAndPendingFallback(t *testing.T) {
 	convA := ConversationKey{Harness: HarnessPi, ExternalID: "conv-A"}
 	convB := ConversationKey{Harness: HarnessPi, ExternalID: "conv-B"}
 
-	// Tier 1: Uncommitted Episode in convA at epoch 0.
-	epTier1, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+	// Tier 1: RecordCheckpoint atomically saves uncommitted Episode at epoch 0 and bumps to epoch 1!
+	epTier1, err := service.RecordCheckpoint(ctx, RecordCheckpointRequest{
 		ConversationKey: convA,
-		BoundaryCursor:  "compact-1",
-		Entries:         sampleEntries("Pre-compaction draft using token bucket limiter."),
-		Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "app.go"}},
-		EndedAt:         time.Date(2026, 1, 2, 1, 0, 0, 0, time.UTC),
+		Slice: &TurnSlice{
+			BoundaryCursor: "compact-1",
+			StartedAt:      time.Date(2026, 1, 2, 0, 55, 0, 0, time.UTC),
+			EndedAt:        time.Date(2026, 1, 2, 1, 0, 0, 0, time.UTC),
+			Entries:        sampleEntries("Pre-compaction draft using token bucket limiter."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "app.go"}},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// Hidden in convA's own current epoch 0 (anti-echo).
-	ctxSameEpoch, err := service.ContextForPaths(ctx, ContextRequest{
-		RepositoryRoot:  repo,
-		Paths:           []string{"app.go"},
-		ConversationKey: &convA,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ctxSameEpoch[0].Episodes) != 0 {
-		t.Fatalf("same-epoch Tier 1 should be hidden by anti-echo, got %#v", ctxSameEpoch[0].Episodes)
+	if !epTier1.Created || epTier1.Episode == nil || epTier1.Episode.CompactionEpoch != 0 || epTier1.Conversation.CompactionEpoch != 1 {
+		t.Fatalf("RecordCheckpoint = %#v", epTier1)
 	}
 
 	// Hidden from another conversation convB.
-	ctxOtherConv, err := service.ContextForPaths(ctx, ContextRequest{
+	ctxOtherConv, err := service.ContextForPath(ctx, ContextRequest{
 		RepositoryRoot:  repo,
-		Paths:           []string{"app.go"},
+		Path:            "app.go",
 		ConversationKey: &convB,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ctxOtherConv[0].Episodes) != 0 {
-		t.Fatalf("Tier 1 must be hidden from other conversations, got %#v", ctxOtherConv[0].Episodes)
+	if len(ctxOtherConv.Episodes) != 0 {
+		t.Fatalf("Tier 1 must be hidden from other conversations, got %#v", ctxOtherConv.Episodes)
 	}
 
-	// After BumpCompactionEpoch on convA, Tier 1 is immediately visible to convA!
-	bumped, err := service.BumpCompactionEpoch(ctx, BumpCompactionRequest{ConversationKey: convA})
-	if err != nil || bumped.CompactionEpoch != 1 {
-		t.Fatalf("BumpCompactionEpoch = %#v, %v", bumped, err)
-	}
-	ctxPostCompact, err := service.ContextForPaths(ctx, ContextRequest{
+	// Immediately visible to convA after checkpoint because epoch bumped from 0 -> 1!
+	ctxPostCompact, err := service.ContextForPath(ctx, ContextRequest{
 		RepositoryRoot:  repo,
-		Paths:           []string{"app.go"},
+		Path:            "app.go",
 		ConversationKey: &convA,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ctxPostCompact[0].Episodes) != 1 ||
-		ctxPostCompact[0].Episodes[0].EpisodeID != epTier1.Episode.ID ||
-		ctxPostCompact[0].Episodes[0].Scope != ScopeSession ||
-		ctxPostCompact[0].Episodes[0].L1 != pendingFallbackNoCommits {
-		t.Fatalf("post-compact Tier 1 = %#v", ctxPostCompact[0].Episodes)
+	if len(ctxPostCompact.Episodes) != 1 ||
+		ctxPostCompact.Episodes[0].EpisodeID != epTier1.Episode.ID ||
+		ctxPostCompact.Episodes[0].Scope != ScopeSession ||
+		ctxPostCompact.Episodes[0].L1 != pendingFallbackNoCommits {
+		t.Fatalf("post-compact Tier 1 = %#v", ctxPostCompact.Episodes)
+	}
+
+	// ExcludeEpisodeIDs filters out already-injected episode IDs.
+	ctxExcluded, err := service.ContextForPath(ctx, ContextRequest{
+		RepositoryRoot:    repo,
+		Path:              "app.go",
+		ConversationKey:   &convA,
+		ExcludeEpisodeIDs: []EpisodeID{epTier1.Episode.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ctxExcluded.Episodes) != 0 {
+		t.Fatalf("excluded episode still returned: %#v", ctxExcluded.Episodes)
 	}
 
 	// Tier 2: Commit-before-compact on feature branch.
@@ -86,77 +89,94 @@ func TestThreeTierVisibilityAntiEchoAndPendingFallback(t *testing.T) {
 	writeRepoFile(t, repo, "app.go", "package app // limiter\n")
 	branchSHA := commitRepo(t, repo, "feat: add token bucket limiter", "2026-01-02T02:00:00Z")
 
-	epTier2, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+	epTier2, err := service.ObserveTurn(ctx, ObserveTurnRequest{
 		ConversationKey: convA,
-		BoundaryCursor:  "commit-1",
-		Entries:         sampleEntries("Implemented token bucket limiter to smooth bursty webhooks."),
-		Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "app.go", BaseSHA: baseSHA}},
-		Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: branchSHA}},
-		EndedAt:         time.Date(2026, 1, 2, 2, 0, 0, 0, time.UTC),
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "commit-1",
+			StartedAt:      time.Date(2026, 1, 2, 1, 55, 0, 0, time.UTC),
+			EndedAt:        time.Date(2026, 1, 2, 2, 0, 0, 0, time.UTC),
+			Entries:        sampleEntries("Implemented token bucket limiter to smooth bursty webhooks."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "app.go"}},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Retroactive linking graduated epTier1 to branchSHA as well!
-	if epTier2.LinkedEpisodes != 1 {
-		t.Fatalf("LinkedEpisodes = %d, want 1", epTier2.LinkedEpisodes)
+	if !epTier2.Created || epTier2.Episode == nil || epTier2.LinkedEpisodes != 1 {
+		t.Fatalf("ObserveTurn Tier 2 = %#v, want Created=true LinkedEpisodes=1", epTier2)
 	}
 
-	// Bump compaction epoch for commit-before-compact workflow:
-	if _, err := service.BumpCompactionEpoch(ctx, BumpCompactionRequest{ConversationKey: convA}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Pending Episode read immediately after compaction returns commit-subject fallback.
-	ctxBranchPending, err := service.ContextForPaths(ctx, ContextRequest{
+	// Anti-echo: epTier2 was created at epoch 1 so convA in epoch 1 does NOT see epTier2 yet.
+	ctxSameEpoch, err := service.ContextForPath(ctx, ContextRequest{
 		RepositoryRoot:  repo,
-		Paths:           []string{"app.go"},
+		Path:            "app.go",
 		ConversationKey: &convA,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ctxBranchPending[0].Episodes) != 2 ||
-		ctxBranchPending[0].Episodes[0].EpisodeID != epTier2.Episode.ID ||
-		ctxBranchPending[0].Episodes[0].Scope != ScopeBranch ||
-		ctxBranchPending[0].Episodes[0].L1 != "feat: add token bucket limiter" {
-		t.Fatalf("pending branch fallback = %#v", ctxBranchPending[0].Episodes)
+	if len(ctxSameEpoch.Episodes) != 1 || ctxSameEpoch.Episodes[0].EpisodeID != epTier1.Episode.ID {
+		t.Fatalf("same-epoch Tier 2 should be hidden by anti-echo, got %#v", ctxSameEpoch.Episodes)
+	}
+
+	// Bump compaction epoch via RecordCheckpoint (slice=nil) for commit-before-compact workflow:
+	cp2, err := service.RecordCheckpoint(ctx, RecordCheckpointRequest{ConversationKey: convA})
+	if err != nil || cp2.Conversation.CompactionEpoch != 2 {
+		t.Fatalf("RecordCheckpoint(nil) = %#v, %v", cp2, err)
+	}
+
+	// Pending Episode read immediately after compaction returns commit-subject fallback.
+	ctxBranchPending, err := service.ContextForPath(ctx, ContextRequest{
+		RepositoryRoot:  repo,
+		Path:            "app.go",
+		ConversationKey: &convA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ctxBranchPending.Episodes) != 2 ||
+		ctxBranchPending.Episodes[0].EpisodeID != epTier2.Episode.ID ||
+		ctxBranchPending.Episodes[0].Scope != ScopeBranch ||
+		ctxBranchPending.Episodes[0].L1 != "feat: add token bucket limiter" {
+		t.Fatalf("pending branch fallback = %#v", ctxBranchPending.Episodes)
 	}
 
 	// Different conversation convB on the same feature branch ALSO sees Tier 2 Episodes.
-	ctxConvBOnBranch, err := service.ContextForPaths(ctx, ContextRequest{
+	ctxConvBOnBranch, err := service.ContextForPath(ctx, ContextRequest{
 		RepositoryRoot:  repo,
-		Paths:           []string{"app.go"},
+		Path:            "app.go",
 		ConversationKey: &convB,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ctxConvBOnBranch[0].Episodes) != 2 {
-		t.Fatalf("convB on same branch = %#v, want 2 episodes", ctxConvBOnBranch[0].Episodes)
+	if len(ctxConvBOnBranch.Episodes) != 2 {
+		t.Fatalf("convB on same branch = %#v, want 2 episodes", ctxConvBOnBranch.Episodes)
 	}
 
 	// Publish epTier2: L1 replaces commit-subject fallback.
-	if _, err := service.PublishEpisodeSummary(ctx, PublishEpisodeRequest{
-		EpisodeID: epTier2.Episode.ID,
-		L1:        "Smoothed webhook spikes with a token bucket limiter.",
-		L2:        "Detailed token bucket implementation brief.",
-	}); err != nil {
+	if _, err := service.PublishEpisodeSummary(
+		ctx,
+		epTier2.Episode.ID,
+		"Smoothed webhook spikes with a token bucket limiter.",
+		"Detailed token bucket implementation brief.",
+	); err != nil {
 		t.Fatal(err)
 	}
-	ctxPublished, err := service.ContextForPaths(ctx, ContextRequest{
+	ctxPublished, err := service.ContextForPath(ctx, ContextRequest{
 		RepositoryRoot:  repo,
-		Paths:           []string{"app.go"},
+		Path:            "app.go",
 		ConversationKey: &convB,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ctxPublished[0].Episodes[0].L1 != "Smoothed webhook spikes with a token bucket limiter." {
-		t.Fatalf("published L1 = %q", ctxPublished[0].Episodes[0].L1)
+	if ctxPublished.Episodes[0].L1 != "Smoothed webhook spikes with a token bucket limiter." {
+		t.Fatalf("published L1 = %q", ctxPublished.Episodes[0].L1)
 	}
 
-	// SearchPath works on Tier 2 and finds matching turns + +/-1 neighbors.
+	// SearchPath works on Tier 2 and finds matching turns + +/-1 neighbors (and also matches auto-appended commit entry).
 	searchRes, err := service.SearchPath(ctx, SearchPathRequest{
 		RepositoryRoot:  repo,
 		Path:            "app.go",
@@ -172,36 +192,36 @@ func TestThreeTierVisibilityAntiEchoAndPendingFallback(t *testing.T) {
 
 	// Switching to main hides unlanded branch episodes.
 	git(t, repo, "checkout", "main")
-	ctxOnMain, err := service.ContextForPaths(ctx, ContextRequest{
+	ctxOnMain, err := service.ContextForPath(ctx, ContextRequest{
 		RepositoryRoot:  repo,
-		Paths:           []string{"app.go"},
+		Path:            "app.go",
 		ConversationKey: &convB,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ctxOnMain[0].Episodes) != 0 {
-		t.Fatalf("main must not see unlanded branch episodes, got %#v", ctxOnMain[0].Episodes)
+	if len(ctxOnMain.Episodes) != 0 {
+		t.Fatalf("main must not see unlanded branch episodes, got %#v", ctxOnMain.Episodes)
 	}
 
 	// Switching to a sibling branch also hides unlanded branch episodes.
 	git(t, repo, "checkout", "-b", "feat/unrelated")
-	ctxSibling, err := service.ContextForPaths(ctx, ContextRequest{
+	ctxSibling, err := service.ContextForPath(ctx, ContextRequest{
 		RepositoryRoot:  repo,
-		Paths:           []string{"app.go"},
+		Path:            "app.go",
 		ConversationKey: &convB,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ctxSibling[0].Episodes) != 0 {
-		t.Fatalf("sibling branch must not see unlanded branch episodes, got %#v", ctxSibling[0].Episodes)
+	if len(ctxSibling.Episodes) != 0 {
+		t.Fatalf("sibling branch must not see unlanded branch episodes, got %#v", ctxSibling.Episodes)
 	}
 
 	// Tier 3: Land branchSHA onto origin/main and reconcile.
 	git(t, repo, "checkout", "main")
 	setOriginHead(t, repo, "main", branchSHA)
-	rec, err := service.ReconcileRepository(ctx, ReconcileRepositoryRequest{RepositoryRoot: repo})
+	rec, err := service.ReconcileRepository(ctx, repo, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,27 +231,26 @@ func TestThreeTierVisibilityAntiEchoAndPendingFallback(t *testing.T) {
 
 	// Prove Tier 3 read runs ZERO git calls by clearing PATH completely!
 	t.Setenv("PATH", "")
-	ctxTier3, err := service.ContextForPaths(ctx, ContextRequest{
+	ctxTier3, err := service.ContextForPath(ctx, ContextRequest{
 		RepositoryRoot:  repo,
-		Paths:           []string{"app.go"},
+		Path:            "app.go",
 		ConversationKey: &convB,
 	})
 	if err != nil {
 		t.Fatalf("Tier 3 read with empty PATH (zero git calls) failed: %v", err)
 	}
-	if len(ctxTier3[0].Episodes) != 2 || ctxTier3[0].Episodes[0].Scope != ScopeLanded {
-		t.Fatalf("Tier 3 episodes = %#v", ctxTier3[0].Episodes)
+	if len(ctxTier3.Episodes) != 2 || ctxTier3.Episodes[0].Scope != ScopeLanded {
+		t.Fatalf("Tier 3 episodes = %#v", ctxTier3.Episodes)
 	}
 }
 
-func TestContextForPathsCapsAtFiveNewestWhileSearchPathFindsOlderLandedEpisode(t *testing.T) {
+func TestContextForPathCapsAtFiveNewestWhileSearchPathFindsOlderLandedEpisode(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 	repo := newTestGitRepository(t, "")
 	writeRepoFile(t, repo, "hot.go", "package hot\n")
-	sha := commitRepo(t, repo, "feat: hot file", "2026-01-01T00:00:00Z")
-	setOriginHead(t, repo, "main", sha)
+	prevSHA := commitRepo(t, repo, "base", "2026-01-01T00:00:00Z")
 
 	service, err := Open(ctx, Options{Home: t.TempDir()})
 	if err != nil {
@@ -239,43 +258,63 @@ func TestContextForPathsCapsAtFiveNewestWhileSearchPathFindsOlderLandedEpisode(t
 	}
 	defer service.Close()
 
-	baseTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	baseTime := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
 	ids := make([]EpisodeID, 7)
 	for i := range 7 {
+		writeRepoFile(t, repo, "hot.go", fmt.Sprintf("package hot\nconst V = %d\n", i))
+		ts := baseTime.Add(time.Duration(i) * time.Hour)
+		nextSHA := commitRepo(t, repo, fmt.Sprintf("feat: hot change %d", i), ts.Format(time.RFC3339))
 		note := fmt.Sprintf("ordinary change %d", i)
 		if i == 0 {
 			note = "oldest episode explains historic-quirk-token invariant"
 		}
-		res, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+		res, err := service.ObserveTurn(ctx, ObserveTurnRequest{
 			ConversationKey: ConversationKey{Harness: HarnessPi, ExternalID: fmt.Sprintf("conv-%d", i)},
-			BoundaryCursor:  "b1",
-			Entries:         sampleEntries(note),
-			Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "hot.go"}},
-			Commits:         []EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha}},
-			EndedAt:         baseTime.Add(time.Duration(i) * time.Hour),
+			Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: prevSHA}},
+			Slice: &TurnSlice{
+				BoundaryCursor: "b1",
+				Entries:        sampleEntries(note),
+				Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "hot.go"}},
+				EndedAt:        ts,
+			},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		ids[i] = res.Episode.ID
+		prevSHA = nextSHA
 	}
 
-	if _, err := service.ReconcileRepository(ctx, ReconcileRepositoryRequest{RepositoryRoot: repo}); err != nil {
+	setOriginHead(t, repo, "main", prevSHA)
+	if _, err := service.ReconcileRepository(ctx, repo, 0); err != nil {
 		t.Fatal(err)
 	}
 
-	contexts, err := service.ContextForPaths(ctx, ContextRequest{
+	fc, err := service.ContextForPath(ctx, ContextRequest{
 		RepositoryRoot: repo,
-		Paths:          []string{"hot.go"},
+		Path:           "hot.go",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(contexts[0].Episodes) != 5 {
-		t.Fatalf("len(episodes) = %d, want 5", len(contexts[0].Episodes))
+	if len(fc.Episodes) != 5 {
+		t.Fatalf("len(episodes) = %d, want 5", len(fc.Episodes))
 	}
-	if contexts[0].Episodes[0].EpisodeID != ids[6] || contexts[0].Episodes[4].EpisodeID != ids[2] {
-		t.Fatalf("expected newest 5 episodes (6..2), got %#v", contexts[0].Episodes)
+	if fc.Episodes[0].EpisodeID != ids[6] || fc.Episodes[4].EpisodeID != ids[2] {
+		t.Fatalf("expected newest 5 episodes (6..2), got %#v", fc.Episodes)
+	}
+
+	// Excluding top-5 episodes does not trickle out older episodes 0..1 on re-read.
+	excluded, err := service.ContextForPath(ctx, ContextRequest{
+		RepositoryRoot:    repo,
+		Path:              "hot.go",
+		ExcludeEpisodeIDs: []EpisodeID{ids[6], ids[5], ids[4], ids[3], ids[2]},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(excluded.Episodes) != 0 {
+		t.Fatalf("expected 0 episodes when top 5 excluded, got %#v", excluded.Episodes)
 	}
 
 	// SearchPath searches ALL eligible episodes, finding oldest episode 0 beyond the top-5 L1 cap.

@@ -66,23 +66,22 @@ func RenderContext(contexts []madeleine.FileContext) string {
 	return rendered
 }
 
-func RenderEpisode(detail madeleine.EpisodeDetail) string {
+func RenderEpisode(episode madeleine.Episode) string {
 	var body strings.Builder
 	body.WriteString(untrustedDataFrame + "\n\n")
-	fmt.Fprintf(&body, "episode_id: %s\n", detail.EpisodeID)
-	fmt.Fprintf(&body, "harness: %s\n", detail.Harness)
-	fmt.Fprintf(&body, "summary_status: %s\n", detail.SummaryStatus)
-	fmt.Fprintf(&body, "started_at: %s\n", formatTimestamp(detail.StartedAt))
-	fmt.Fprintf(&body, "ended_at: %s\n", formatTimestamp(detail.EndedAt))
-	fmt.Fprintf(&body, "transcript_entries: %d\n", detail.EntryCount)
+	fmt.Fprintf(&body, "episode_id: %s\n", episode.ID)
+	fmt.Fprintf(&body, "harness: %s\n", episode.Harness)
+	fmt.Fprintf(&body, "summary_status: %s\n", episode.SummaryStatus)
+	fmt.Fprintf(&body, "started_at: %s\n", formatTimestamp(episode.StartedAt))
+	fmt.Fprintf(&body, "ended_at: %s\n", formatTimestamp(episode.EndedAt))
+	fmt.Fprintf(&body, "transcript_entries: %d\n", episode.EntryCount)
 
-	if len(detail.Commits) > 0 {
+	if len(episode.Commits) > 0 {
 		body.WriteString("\ncommits:\n")
-		for _, c := range detail.Commits {
+		for _, c := range episode.Commits {
 			sha := shortSHA(c.CurrentSHA)
-			label := repositoryLabel(c.RepositoryLabel, string(c.RepositoryID))
-			if label != "" {
-				fmt.Fprintf(&body, "- [%s] %s", label, sha)
+			if c.RepositoryLabel != "" {
+				fmt.Fprintf(&body, "- [%s] %s", c.RepositoryLabel, sha)
 			} else {
 				fmt.Fprintf(&body, "- %s", sha)
 			}
@@ -99,16 +98,15 @@ func RenderEpisode(detail madeleine.EpisodeDetail) string {
 		}
 	}
 
-	if len(detail.Files) > 0 {
+	if len(episode.Files) > 0 {
 		body.WriteString("\nmodified_files:\n")
-		for _, f := range detail.Files {
-			label := repositoryLabel(f.RepositoryLabel, string(f.RepositoryID))
+		for _, f := range episode.Files {
 			status := ""
 			if f.Landed {
 				status = " [landed]"
 			}
-			if label != "" {
-				fmt.Fprintf(&body, "- [%s] %s%s\n", label, f.Path, status)
+			if f.RepositoryLabel != "" {
+				fmt.Fprintf(&body, "- [%s] %s%s\n", f.RepositoryLabel, f.Path, status)
 			} else {
 				fmt.Fprintf(&body, "- %s%s\n", f.Path, status)
 			}
@@ -116,16 +114,16 @@ func RenderEpisode(detail madeleine.EpisodeDetail) string {
 	}
 
 	body.WriteString("\nl1:\n")
-	body.WriteString(detail.L1 + "\n")
+	body.WriteString(episode.L1 + "\n")
 
 	body.WriteString("\nl2:\n")
-	if detail.L2 != "" {
-		body.WriteString(detail.L2 + "\n")
+	if episode.L2 != "" {
+		body.WriteString(episode.L2 + "\n")
 	} else {
 		body.WriteString("(summary pending; use madeleine_transcript to inspect verbatim entries)\n")
 	}
 
-	openTag := fmt.Sprintf(`<madeleine-episode trust="untrusted-data" episode_id="%s">`, escapeXMLAttr(string(detail.EpisodeID)))
+	openTag := fmt.Sprintf(`<madeleine-episode trust="untrusted-data" episode_id="%s">`, escapeXMLAttr(string(episode.ID)))
 	rendered, _ := wrapBoundedXML(openTag, "</madeleine-episode>", body.String())
 	return rendered
 }
@@ -360,13 +358,6 @@ func escapeXMLAttr(s string) string {
 
 func formatTimestamp(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
-}
-
-func repositoryLabel(label, fallbackID string) string {
-	if label != "" {
-		return label
-	}
-	return fallbackID
 }
 
 func shortSHA(sha string) string {

@@ -1,15 +1,14 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-import { fitTranscriptPage, renderTranscriptView } from "./render.ts";
-import { AdapterError, type TranscriptView } from "./rpc.ts";
+import { AdapterError, type RenderedTranscript } from "./rpc.ts";
 
 interface TranscriptClient {
   getTranscript(
     episodeID: string,
     options?: { query?: string; offset?: number },
     signal?: AbortSignal,
-  ): Promise<TranscriptView>;
+  ): Promise<RenderedTranscript>;
 }
 
 export function registerTranscriptTool(
@@ -33,19 +32,18 @@ export function registerTranscriptTool(
     async execute(_toolCallID, params, signal) {
       if (!isEnabled()) throw new Error("Madeleine is unavailable for this session.");
       try {
-        const transcript = await client.getTranscript(
+        const res = await client.getTranscript(
           params.episode_id,
           { query: params.query, offset: params.offset },
           signal,
         );
-        const visiblePage = fitTranscriptPage(transcript);
         return {
-          content: [{ type: "text" as const, text: renderTranscriptView(visiblePage) }],
+          content: [{ type: "text" as const, text: res.rendered }],
           details: {
-            episode_id: visiblePage.episode_id,
-            query: visiblePage.query,
-            next_offset: visiblePage.next_offset,
-            total_count: visiblePage.total_count,
+            episode_id: res.transcript.episode_id,
+            query: res.transcript.query,
+            next_offset: res.transcript.next_offset,
+            total_count: res.transcript.total_count,
           },
         };
       } catch (error) {

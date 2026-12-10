@@ -15,7 +15,7 @@ import (
 	"github.com/aduverger/madeleine/internal/madeleine"
 )
 
-type ConversationState struct {
+type conversationState struct {
 	ConversationID      string                  `json:"conversation_id"`
 	NeedsHydration      bool                    `json:"needs_hydration,omitempty"`
 	LastStepIndex       int                     `json:"last_step_index"`
@@ -29,8 +29,8 @@ type ConversationState struct {
 	InjectedEpisodeIDs  map[string]bool         `json:"injected_episode_ids,omitempty"`
 }
 
-func newConversationState(conversationID string) ConversationState {
-	return ConversationState{
+func newConversationState(conversationID string) conversationState {
+	return conversationState{
 		ConversationID:      conversationID,
 		NeedsHydration:      true,
 		LastStepIndex:       -1,
@@ -41,7 +41,7 @@ func newConversationState(conversationID string) ConversationState {
 	}
 }
 
-func (s *ConversationState) ensureMaps() {
+func (s *conversationState) ensureMaps() {
 	if s.TurnHeadByWorktree == nil {
 		s.TurnHeadByWorktree = make(map[string]string)
 	}
@@ -53,14 +53,14 @@ func (s *ConversationState) ensureMaps() {
 	}
 }
 
-func (s *ConversationState) addKnownWorktree(root string) {
+func (s *conversationState) addKnownWorktree(root string) {
 	if root == "" || slices.Contains(s.KnownWorktrees, root) {
 		return
 	}
 	s.KnownWorktrees = append(s.KnownWorktrees, root)
 }
 
-func (s *ConversationState) addTouchedRepo(root string) {
+func (s *conversationState) addTouchedRepo(root string) {
 	if root == "" {
 		return
 	}
@@ -83,7 +83,7 @@ func resolveStateDir(pluginData, home string) (string, error) {
 
 func withConversationState(
 	stateDir, conversationID string,
-	operation func(state *ConversationState) error,
+	operation func(state *conversationState) error,
 ) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return fmt.Errorf("create agy state dir: %w", err)
@@ -108,7 +108,7 @@ func withConversationState(
 
 	state := newConversationState(conversationID)
 	if raw, readErr := os.ReadFile(statePath); readErr == nil && len(raw) > 0 {
-		var loaded ConversationState
+		var loaded conversationState
 		if json.Unmarshal(raw, &loaded) == nil {
 			state = loaded
 			state.ConversationID = conversationID

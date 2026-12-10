@@ -99,8 +99,8 @@ func TestRenderEpisode(t *testing.T) {
 	started := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	ended := time.Date(2026, 12, 10, 9, 15, 0, 0, time.UTC)
 
-	got := RenderEpisode(madeleine.EpisodeDetail{
-		EpisodeID:     "ep-42",
+	got := RenderEpisode(madeleine.Episode{
+		ID:            "ep-42",
 		Harness:       madeleine.HarnessPi,
 		SummaryStatus: madeleine.SummaryStatusPending,
 		StartedAt:     started,
@@ -115,14 +115,13 @@ func TestRenderEpisode(t *testing.T) {
 				LandedSHA:       "9999888877776666",
 			},
 			{
-				RepositoryID: "repo-id-2",
-				CurrentSHA:   "1111222233334444",
-				Branch:       "feat/x",
+				CurrentSHA: "1111222233334444",
+				Branch:     "feat/x",
 			},
 		},
 		Files: []madeleine.EpisodeFileDetail{
 			{RepositoryLabel: "org/repo", Path: "retry.go", Landed: true},
-			{RepositoryID: "repo-id-2", Path: "helper.go"},
+			{Path: "helper.go"},
 		},
 	})
 
@@ -135,9 +134,9 @@ func TestRenderEpisode(t *testing.T) {
 		"ended_at: 2026-12-10T09:15:00Z\n",
 		"transcript_entries: 7\n",
 		"- [org/repo] abcdef123456 feat: retry (landed: 999988887777)\n",
-		"- [repo-id-2] 111122223333 (branch: feat/x)\n",
+		"- 111122223333 (branch: feat/x)\n",
 		"- [org/repo] retry.go [landed]\n",
-		"- [repo-id-2] helper.go\n",
+		"- helper.go\n",
 		"Retry with jitter &amp; &lt;safe&gt; bounds.\n",
 		"(summary pending; use madeleine_transcript to inspect verbatim entries)",
 		"</madeleine-episode>",
@@ -148,8 +147,8 @@ func TestRenderEpisode(t *testing.T) {
 	}
 
 	t.Run("truncates L2 exceeding 2000-line limit while keeping closing tag", func(t *testing.T) {
-		got := RenderEpisode(madeleine.EpisodeDetail{
-			EpisodeID:     "ep-long",
+		got := RenderEpisode(madeleine.Episode{
+			ID:            "ep-long",
 			Harness:       madeleine.HarnessAGY,
 			SummaryStatus: madeleine.SummaryStatusPublished,
 			StartedAt:     started,

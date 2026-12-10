@@ -9,160 +9,170 @@ import (
 	"github.com/aduverger/madeleine/internal/store"
 )
 
-func (s *Service) SyncRebases(ctx context.Context, request SyncRebasesRequest) (SyncRebasesResult, error) {
-	if strings.TrimSpace(request.RepositoryRoot) == "" {
-		return SyncRebasesResult{}, wrapError("sync rebases", "", ErrInvalidState)
-	}
-	repo, err := s.ResolveRepository(ctx, request.RepositoryRoot)
-	if err != nil {
-		return SyncRebasesResult{}, err
-	}
+type preparedRebaseSync struct {
+	repositoryID   string
+	conversationID string
+	candidates     []preparedCommit
+	linkableSHAs   map[string]bool
+}
 
-	headSHA, headErr := gitcmd.HeadSHA(ctx, repo.WorktreeRoot)
-	if headErr != nil {
-		headSHA = ""
-	}
+func (s *Service) prepareRebaseSync(
+	ctx context.Context,
+	repo resolvedRepository,
+	headSHA string,
+	freshSHAs map[string]bool,
+	conversationID string,
+) (*preparedRebaseSync, error) {
 	if headSHA == "" {
-		return SyncRebasesResult{RepositoryID: repo.ID}, nil
+		return nil, nil
 	}
-	originRef, _, originErr := gitcmd.OriginDefaultRef(ctx, repo.WorktreeRoot)
+	originRef, _, originErr := gitcmd.OriginDefaultRef(ctx, repo.worktreeRoot)
 	if originErr != nil {
 		originRef = ""
 	}
-	branch, branchErr := gitcmd.CurrentBranch(ctx, repo.WorktreeRoot)
+	branch, branchErr := gitcmd.CurrentBranch(ctx, repo.worktreeRoot)
 	if branchErr != nil {
 		branch = ""
 	}
 
-	candidates, logErr := gitcmd.CommitsBetween(ctx, repo.WorktreeRoot, originRef, headSHA, 50)
+	candidates, logErr := gitcmd.CommitsBetween(ctx, repo.worktreeRoot, originRef, headSHA, 50)
 	if logErr != nil {
 		candidates = nil
 	}
 	if len(candidates) == 0 {
-		return SyncRebasesResult{RepositoryID: repo.ID}, nil
+		return nil, nil
 	}
 
-	// Read unlanded commits and optional conversation read-only before shelling out for patch IDs.
-	unlanded, err := s.database.ListUnlandedCommitsForRepo(ctx, string(repo.ID))
+	// Read unlanded commits read-only before shelling out for patch IDs.
+	unlanded, err := s.database.ListUnlandedCommitsForRepo(ctx, repo.id)
 	if err != nil {
-		return SyncRebasesResult{}, wrapError("sync rebases", request.RepositoryRoot, err)
+		return nil, err
 	}
-	var (
-		updatedCommits int
-		linkedEpisodes int
-		conversationID string
-	)
-	if request.ConversationKey != nil && validateConversationKey(*request.ConversationKey) == nil {
-		conv, found, findErr := s.database.FindConversation(
-			ctx, string(request.ConversationKey.Harness), request.ConversationKey.ExternalID,
-		)
-		if findErr != nil {
-			return SyncRebasesResult{}, wrapError("sync rebases", request.RepositoryRoot, findErr)
-		}
-		if found {
-			conversationID = conv.ID
-		}
-	}
-
-	linkableSHAs := make(map[string]bool, len(request.CommitSHAs))
-	for _, sha := range request.CommitSHAs {
-		if trimmed := strings.TrimSpace(sha); trimmed != "" {
-			linkableSHAs[trimmed] = true
-		}
-	}
-	if len(linkableSHAs) == 0 {
+	if len(freshSHAs) == 0 {
 		conversationID = ""
 	}
-
 	if len(unlanded) == 0 && conversationID == "" {
-		return SyncRebasesResult{RepositoryID: repo.ID}, nil
+		return nil, nil
 	}
 
-	patchIDBySHA := make(map[string]string, len(candidates))
-	changedBySHA := make(map[string][]string)
-	for _, c := range candidates {
-		if patchID, patchErr := gitcmd.PatchID(ctx, repo.WorktreeRoot, c.SHA); patchErr == nil {
-			patchIDBySHA[c.SHA] = patchID
+	prepared := make([]preparedCommit, len(candidates))
+	for i, c := range candidates {
+		patchID, _ := gitcmd.PatchID(ctx, repo.worktreeRoot, c.SHA)
+		var changedPaths []string
+		if conversationID != "" && freshSHAs[c.SHA] {
+			changedPaths, _ = gitcmd.ChangedPaths(ctx, repo.worktreeRoot, c.SHA)
 		}
-		if conversationID != "" && linkableSHAs[c.SHA] {
-			if paths, pathErr := gitcmd.ChangedPaths(ctx, repo.WorktreeRoot, c.SHA); pathErr == nil {
-				changedBySHA[c.SHA] = paths
-			}
+		prepared[i] = preparedCommit{
+			repositoryID: repo.id,
+			sha:          c.SHA,
+			patchID:      patchID,
+			authorEmail:  c.AuthorEmail,
+			authorDate:   c.AuthorDate,
+			subject:      c.Subject,
+			branch:       branch,
+			changedPaths: changedPaths,
 		}
 	}
 
-	now := nowUTC()
-	err = s.database.WithTransaction(ctx, func(transaction *store.Tx) error {
-		currentUnlanded, err := transaction.ListUnlandedCommitsForRepo(ctx, string(repo.ID))
-		if err != nil {
-			return err
-		}
-
-		for _, c := range candidates {
-			patchID := patchIDBySHA[c.SHA]
-			matched, err := updateMatchingRebasedCommits(
-				ctx, transaction, currentUnlanded, c.SHA, patchID, c.AuthorEmail, c.AuthorDate, c.Subject, branch,
-			)
-			if err != nil {
-				return err
-			}
-			updatedCommits += matched
-
-			// Retroactively link Tier 1 uncommitted Episodes only for explicitly observed new commits
-			// that were not rebased from an existing unlanded commit and do not predate the Episode.
-			if conversationID != "" && matched == 0 && linkableSHAs[c.SHA] && len(changedBySHA[c.SHA]) > 0 {
-				uncommitted, err := transaction.FindUncommittedEpisodesForPaths(
-					ctx, conversationID, string(repo.ID), changedBySHA[c.SHA],
-				)
-				if err != nil {
-					return err
-				}
-				commitAuthorTime, hasAuthorTime := parseCommitTime(c.AuthorDate)
-				links := make([]store.EpisodeCommitRecord, 0, len(uncommitted))
-				for _, ep := range uncommitted {
-					if hasAuthorTime && ep.StartedAt.After(commitAuthorTime.Add(5*time.Second)) {
-						continue
-					}
-					links = append(links, store.EpisodeCommitRecord{
-						RepositoryID: string(repo.ID),
-						EpisodeID:    ep.ID,
-						OriginalSHA:  c.SHA,
-						CurrentSHA:   c.SHA,
-						PatchID:      patchID,
-						AuthorEmail:  c.AuthorEmail,
-						AuthorDate:   c.AuthorDate,
-						Subject:      c.Subject,
-						Branch:       branch,
-						ObservedAt:   now,
-					})
-				}
-				if len(links) > 0 {
-					if err := transaction.InsertEpisodeCommits(ctx, links); err != nil {
-						return err
-					}
-					linkedEpisodes += len(links)
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return SyncRebasesResult{}, wrapError("sync rebases", request.RepositoryRoot, err)
-	}
-
-	return SyncRebasesResult{
-		RepositoryID:   repo.ID,
-		UpdatedCommits: updatedCommits,
-		LinkedEpisodes: linkedEpisodes,
+	return &preparedRebaseSync{
+		repositoryID:   repo.id,
+		conversationID: conversationID,
+		candidates:     prepared,
+		linkableSHAs:   freshSHAs,
 	}, nil
 }
 
+func applyRebaseSync(
+	ctx context.Context,
+	transaction *store.Tx,
+	plan preparedRebaseSync,
+	now time.Time,
+) (int, int, error) {
+	currentUnlanded, err := transaction.ListUnlandedCommitsForRepo(ctx, plan.repositoryID)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	var (
+		updatedCommits int
+		linkedEpisodes int
+	)
+	for _, c := range plan.candidates {
+		matched, err := updateMatchingRebasedCommits(
+			ctx, transaction, currentUnlanded, c.sha, c.patchID, c.authorEmail, c.authorDate, c.subject, c.branch,
+		)
+		if err != nil {
+			return updatedCommits, linkedEpisodes, err
+		}
+		updatedCommits += matched
+
+		if plan.conversationID != "" && matched == 0 && plan.linkableSHAs[c.sha] {
+			links, err := buildUncommittedLinks(ctx, transaction, plan.conversationID, "", c, now)
+			if err != nil {
+				return updatedCommits, linkedEpisodes, err
+			}
+			if len(links) > 0 {
+				if err := transaction.InsertEpisodeCommits(ctx, links); err != nil {
+					return updatedCommits, linkedEpisodes, err
+				}
+				linkedEpisodes += len(links)
+			}
+		}
+	}
+	return updatedCommits, linkedEpisodes, nil
+}
+
+func buildUncommittedLinks(
+	ctx context.Context,
+	transaction *store.Tx,
+	conversationID, skipEpisodeID string,
+	c preparedCommit,
+	now time.Time,
+) ([]store.EpisodeCommitRecord, error) {
+	if len(c.changedPaths) == 0 {
+		return nil, nil
+	}
+	uncommitted, err := transaction.FindUncommittedEpisodesForPaths(
+		ctx, conversationID, c.repositoryID, c.changedPaths,
+	)
+	if err != nil {
+		return nil, err
+	}
+	commitAuthorTime, hasAuthorTime := parseCommitTime(c.authorDate)
+	links := make([]store.EpisodeCommitRecord, 0, len(uncommitted))
+	for _, ep := range uncommitted {
+		if ep.ID == skipEpisodeID {
+			continue
+		}
+		if hasAuthorTime && ep.StartedAt.After(commitAuthorTime.Add(commitAuthorSkewTolerance)) {
+			continue
+		}
+		links = append(links, store.EpisodeCommitRecord{
+			RepositoryID: c.repositoryID,
+			EpisodeID:    ep.ID,
+			OriginalSHA:  c.sha,
+			CurrentSHA:   c.sha,
+			PatchID:      c.patchID,
+			AuthorEmail:  c.authorEmail,
+			AuthorDate:   c.authorDate,
+			Subject:      c.subject,
+			Branch:       c.branch,
+			ObservedAt:   now,
+		})
+	}
+	return links, nil
+}
+
 func parseCommitTime(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
 	if parsed, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-		return parsed, true
+		return parsed.UTC(), true
 	}
 	if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
-		return parsed, true
+		return parsed.UTC(), true
 	}
 	return time.Time{}, false
 }

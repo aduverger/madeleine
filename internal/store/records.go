@@ -6,8 +6,9 @@ import (
 	"time"
 )
 
-type RepositoryRecord struct {
-	ID string
+type RepositoryAlias struct {
+	Kind  string
+	Value string
 }
 
 type RepositoryAliasRecord struct {
@@ -37,7 +38,6 @@ type EpisodeFileRecord struct {
 	EpisodeID    string
 	RepositoryID string
 	Path         string
-	BaseSHA      string
 	Landed       bool
 }
 
@@ -82,7 +82,6 @@ type PendingEpisodeRecord struct {
 }
 
 type PathEpisodeCandidate struct {
-	Path            string
 	EpisodeID       string
 	ConversationID  string
 	CompactionEpoch int

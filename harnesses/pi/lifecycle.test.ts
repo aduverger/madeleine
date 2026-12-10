@@ -3,10 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { MadeleineLifecycle, type LifecycleClient } from "./lifecycle.ts";
+import type { EpisodeSummary } from "./rpc.ts";
 import { WorkspaceTracker, type GitRunner } from "./workspace.ts";
 
+function fakeRenderedContext(path: string, episodes: EpisodeSummary[]): string {
+  if (episodes.length === 0) return "";
+  const lines = episodes.map((ep) => `- ${ep.episode_id} | ${ep.ended_at} | ${ep.harness}\n  ${ep.l1}`);
+  return `<madeleine-context trust="untrusted-data" path="${path}">\n${lines.join("\n")}\n</madeleine-context>`;
+}
+
 describe("MadeleineLifecycle", () => {
-  it("deduplicates injected episodes in memory by episode_id and resets dedup on session_compact", async () => {
+  it("deduplicates injected episodes via exclude_episode_ids and resets dedup on session_compact", async () => {
     const root = await mkdtemp(join(tmpdir(), "madeleine-lc-"));
     try {
       const repo = join(root, "repo");
@@ -15,66 +22,60 @@ describe("MadeleineLifecycle", () => {
       const file2 = join(repo, "b.ts");
       await writeFile(file1, "a\n");
       await writeFile(file2, "b\n");
-      const realRepo = await realpath(repo);
 
-      let bumped = 0;
+      const sharedEpisode: EpisodeSummary = {
+        episode_id: "ep-shared",
+        ended_at: "2026-01-02T00:00:00Z",
+        harness: "pi",
+        summary_status: "published",
+        scope: "landed",
+        l1: "Shared Episode across a.ts and b.ts",
+      };
+
+      let checkpoints = 0;
       const client: LifecycleClient = {
-        async resolveRepository() {
-          return { id: "repo-1", worktree_root: realRepo, git_common_dir: join(realRepo, ".git") };
-        },
         async reconcileRepository() {
-          return { repository_id: "repo-1", checked: 0, landed: 0 };
+          return { checked: 0, landed: 0 };
         },
-        async bumpCompaction(externalID) {
-          bumped++;
+        async observeTurn() {
+          return { created: false };
+        },
+        async recordCheckpoint(req) {
+          checkpoints++;
           return {
-            id: "c1",
-            conversation_key: { harness: "pi", external_id: externalID },
-            compaction_epoch: bumped,
-            created_at: "2026-01-01T00:00:00Z",
-            updated_at: "2026-01-01T00:00:00Z",
+            conversation: {
+              id: "c1",
+              conversation_key: req.conversation_key,
+              compaction_epoch: checkpoints,
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+            created: false,
           };
         },
         async listConversationBoundaries() {
           return [];
         },
-        async createEpisode() {
-          throw new Error("unused");
-        },
-        async syncRebases() {
-          return { repository_id: "repo-1", updated_commits: 0 };
-        },
         async listPendingEpisodes() {
           return [];
         },
-        async publishEpisode() {
+        async publishEpisodeSummary() {
           throw new Error("unused");
         },
-        async contextForPaths(req) {
-          return [
-            {
-              path: req.paths[0]!,
-              episodes: [
-                {
-                  episode_id: "ep-shared",
-                  ended_at: "2026-01-02T00:00:00Z",
-                  harness: "pi",
-                  summary_status: "published",
-                  scope: "landed",
-                  l1: "Shared Episode across a.ts and b.ts",
-                },
-              ],
-            },
-          ];
+        async contextForPath(req) {
+          const excluded = new Set(req.exclude_episode_ids ?? []);
+          const episodes = excluded.has(sharedEpisode.episode_id) ? [] : [sharedEpisode];
+          return {
+            path: req.path,
+            episodes,
+            rendered: fakeRenderedContext(req.path, episodes),
+          };
         },
       };
 
       const git: GitRunner = {
         async headSHA() {
           return "sha-1";
-        },
-        async commitsBetween() {
-          return [];
         },
       };
 
@@ -115,7 +116,7 @@ describe("MadeleineLifecycle", () => {
 
       await emit("session_start", { type: "session_start", reason: "startup" });
 
-      // Reading a.ts injects ep-shared; reading b.ts (same episode_id) deduplicates it!
+      // Reading a.ts injects ep-shared; reading b.ts passes exclude_episode_ids: ["ep-shared"].
       const readA = await emit("tool_result", {
         type: "tool_result",
         toolCallId: "r1",
@@ -136,7 +137,7 @@ describe("MadeleineLifecycle", () => {
       });
       expect(readB).toBeUndefined();
 
-      // Compaction bumps epoch and clears dedup so reading b.ts re-injects ep-shared!
+      // Compaction records checkpoint and clears dedup so reading b.ts re-injects ep-shared!
       await emit("session_compact", {
         type: "session_compact",
         compactionEntry: { id: "cmp-1", parentId: null, firstKeptEntryId: "none" },
@@ -144,7 +145,7 @@ describe("MadeleineLifecycle", () => {
         reason: "manual",
         willRetry: false,
       });
-      expect(bumped).toBe(1);
+      expect(checkpoints).toBe(1);
 
       const readBAfterCompact = await emit("tool_result", {
         type: "tool_result",
@@ -160,7 +161,7 @@ describe("MadeleineLifecycle", () => {
     }
   });
 
-  it("flushes user_bash (!git commit) HEAD deltas before extracting the compaction slice", async () => {
+  it("flushes user_bash (!git commit) HEAD deltas before recording the compaction checkpoint", async () => {
     const root = await mkdtemp(join(tmpdir(), "madeleine-lc-bash-"));
     try {
       const repo = join(root, "repo");
@@ -169,57 +170,57 @@ describe("MadeleineLifecycle", () => {
       await writeFile(fileA, "a\n");
       const realRepo = await realpath(repo);
 
-      const createdRequests: any[] = [];
+      const observeRequests: any[] = [];
+      const checkpointRequests: any[] = [];
       const client: LifecycleClient = {
-        async resolveRepository() {
-          return { id: "repo-1", worktree_root: realRepo, git_common_dir: join(realRepo, ".git") };
-        },
         async reconcileRepository() {
-          return { repository_id: "repo-1", checked: 0, landed: 0 };
+          return { checked: 0, landed: 0 };
         },
-        async bumpCompaction(externalID) {
-          return {
-            id: "c1",
-            conversation_key: { harness: "pi", external_id: externalID },
-            compaction_epoch: 1,
-            created_at: "2026-01-01T00:00:00Z",
-            updated_at: "2026-01-01T00:00:00Z",
-          };
-        },
-        async listConversationBoundaries() {
-          return [];
-        },
-        async createEpisode(req) {
-          createdRequests.push(req);
+        async observeTurn(req) {
+          observeRequests.push(req);
           return {
             created: true,
+            current_head_by_worktree: { [realRepo]: "sha-commit" },
             episode: {
               id: "ep-user-bash",
               conversation_id: "c1",
               conversation_key: req.conversation_key,
               harness: "pi",
-              boundary_cursor: req.boundary_cursor,
+              boundary_cursor: req.slice!.boundary_cursor,
               compaction_epoch: 0,
               summary_status: "pending",
-              files: [{ repository_id: "repo-1", path: "a.ts", landed: false }],
-              entry_count: req.entries.length,
+              files: [{ path: "a.ts", landed: false }],
+              entry_count: req.slice!.entries.length,
               started_at: "2026-01-01T00:00:00Z",
               ended_at: "2026-01-01T00:01:00Z",
               created_at: "2026-01-01T00:01:00Z",
             },
           };
         },
-        async syncRebases() {
-          return { repository_id: "repo-1", updated_commits: 0 };
+        async recordCheckpoint(req) {
+          checkpointRequests.push(req);
+          return {
+            conversation: {
+              id: "c1",
+              conversation_key: req.conversation_key,
+              compaction_epoch: 1,
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+            created: false,
+          };
+        },
+        async listConversationBoundaries() {
+          return [];
         },
         async listPendingEpisodes() {
           return [];
         },
-        async publishEpisode() {
+        async publishEpisodeSummary() {
           throw new Error("unused");
         },
-        async contextForPaths() {
-          return [];
+        async contextForPath(req) {
+          return { path: req.path, episodes: [], rendered: "" };
         },
       };
 
@@ -228,11 +229,6 @@ describe("MadeleineLifecycle", () => {
       const git: GitRunner = {
         async headSHA() {
           return head;
-        },
-        async commitsBetween() {
-          return head === "sha-commit"
-            ? [{ sha: "sha-commit", authorDate: nowIso, committerDate: nowIso, subject: "feat: user bash commit" }]
-            : [];
         },
       };
 
@@ -312,15 +308,18 @@ describe("MadeleineLifecycle", () => {
         willRetry: false,
       });
 
-      // Exactly ONE commit-anchored Episode should be created (not a duplicate Tier 1 episode!).
-      expect(createdRequests).toHaveLength(1);
-      expect(createdRequests[0].commits).toEqual([{ repository_root: realRepo, sha: "sha-commit" }]);
+      // ObserveTurn captured the commit with the slice; RecordCheckpoint bumped epoch with no duplicate slice!
+      expect(observeRequests).toHaveLength(1);
+      expect(observeRequests[0].worktrees).toEqual([{ repository_root: realRepo, previous_head: "sha-base" }]);
+      expect(observeRequests[0].slice.files).toEqual([{ repository_root: realRepo, path: fileA }]);
+      expect(checkpointRequests).toHaveLength(1);
+      expect(checkpointRequests[0].slice).toBeUndefined();
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  it("queues nested codemode reads without mutating tools.read() and flushes one deduped block on the outer tool_result", async () => {
+  it("queues nested codemode reads without mutating tools.read() and flushes deduplicated blocks on the outer tool_result", async () => {
     const root = await mkdtemp(join(tmpdir(), "madeleine-lc-codemode-read-"));
     try {
       const repo = join(root, "repo");
@@ -329,93 +328,69 @@ describe("MadeleineLifecycle", () => {
       const fileB = join(repo, "b.ts");
       await writeFile(fileA, "a\n");
       await writeFile(fileB, "b\n");
-      const realRepo = await realpath(repo);
+
+      const epShared: EpisodeSummary = {
+        episode_id: "ep-shared",
+        ended_at: "2026-01-02T00:00:00Z",
+        harness: "pi",
+        summary_status: "published",
+        scope: "landed",
+        l1: "Shared change across a.ts and b.ts",
+      };
+      const epOnlyB: EpisodeSummary = {
+        episode_id: "ep-only-b",
+        ended_at: "2026-01-03T00:00:00Z",
+        harness: "agy",
+        summary_status: "published",
+        scope: "branch",
+        l1: "Only on b.ts",
+      };
 
       const client: LifecycleClient = {
-        async resolveRepository() {
-          return { id: "repo-1", worktree_root: realRepo, git_common_dir: join(realRepo, ".git") };
-        },
         async reconcileRepository() {
-          return { repository_id: "repo-1", checked: 0, landed: 0 };
+          return { checked: 0, landed: 0 };
         },
-        async bumpCompaction(externalID) {
+        async observeTurn() {
+          return { created: false };
+        },
+        async recordCheckpoint(req) {
           return {
-            id: "c1",
-            conversation_key: { harness: "pi", external_id: externalID },
-            compaction_epoch: 1,
-            created_at: "2026-01-01T00:00:00Z",
-            updated_at: "2026-01-01T00:00:00Z",
+            conversation: {
+              id: "c1",
+              conversation_key: req.conversation_key,
+              compaction_epoch: 1,
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+            created: false,
           };
         },
         async listConversationBoundaries() {
           return [];
         },
-        async createEpisode() {
-          throw new Error("unused");
-        },
-        async syncRebases() {
-          return { repository_id: "repo-1", updated_commits: 0 };
-        },
         async listPendingEpisodes() {
           return [];
         },
-        async publishEpisode() {
+        async publishEpisodeSummary() {
           throw new Error("unused");
         },
-        async contextForPaths(req) {
-          const target = req.paths[0]!;
-          if (target === fileA) {
-            return [
-              {
-                path: "a.ts",
-                episodes: [
-                  {
-                    episode_id: "ep-shared",
-                    ended_at: "2026-01-02T00:00:00Z",
-                    harness: "pi",
-                    summary_status: "published",
-                    scope: "landed",
-                    l1: "Shared change across a.ts and b.ts",
-                  },
-                ],
-              },
-            ];
+        async contextForPath(req) {
+          const excluded = new Set(req.exclude_episode_ids ?? []);
+          if (req.path === fileA) {
+            const episodes = [epShared].filter((ep) => !excluded.has(ep.episode_id));
+            return { path: "a.ts", episodes, rendered: fakeRenderedContext("a.ts", episodes) };
           }
-          if (target === fileB) {
-            return [
-              {
-                path: "b.ts",
-                episodes: [
-                  {
-                    episode_id: "ep-shared",
-                    ended_at: "2026-01-02T00:00:00Z",
-                    harness: "pi",
-                    summary_status: "published",
-                    scope: "landed",
-                    l1: "Shared change across a.ts and b.ts",
-                  },
-                  {
-                    episode_id: "ep-only-b",
-                    ended_at: "2026-01-03T00:00:00Z",
-                    harness: "agy",
-                    summary_status: "published",
-                    scope: "branch",
-                    l1: "Only on b.ts",
-                  },
-                ],
-              },
-            ];
+          if (req.path === fileB) {
+            const episodes = [epShared, epOnlyB].filter((ep) => !excluded.has(ep.episode_id));
+            return { path: "b.ts", episodes, rendered: fakeRenderedContext("b.ts", episodes) };
           }
-          return [];
+          return { path: req.path, episodes: [], rendered: "" };
         },
       };
 
       const git: GitRunner = {
         async headSHA() {
           return "sha-1";
-        },
-        async commitsBetween() {
-          return [];
         },
       };
 
@@ -503,7 +478,7 @@ describe("MadeleineLifecycle", () => {
       });
       expect(nestedB).toBeUndefined();
 
-      // Outer codemode tool_result flushes one deduped multi-path block after the script output.
+      // Outer codemode tool_result flushes deduplicated pre-rendered blocks after the script output.
       const outer = await emit("tool_result", {
         type: "tool_result",
         toolCallId: "cm-1",
@@ -517,9 +492,8 @@ describe("MadeleineLifecycle", () => {
       });
       expect(outer?.content).toHaveLength(3);
       const injected = outer?.content[2]?.text ?? "";
-      expect(injected).toContain('<madeleine-context trust="untrusted-data">');
-      expect(injected).toContain("path: a.ts");
-      expect(injected).toContain("path: b.ts");
+      expect(injected).toContain('path="a.ts"');
+      expect(injected).toContain('path="b.ts"');
       expect(injected.match(/ep-shared/g)).toHaveLength(1);
       expect(injected).toContain("ep-only-b");
 
@@ -547,57 +521,55 @@ describe("MadeleineLifecycle", () => {
       await writeFile(fileBig, "export const x = 1;\n");
       const realRepo = await realpath(repo);
 
-      const createdRequests: any[] = [];
+      const observeRequests: any[] = [];
       const client: LifecycleClient = {
-        async resolveRepository() {
-          return { id: "repo-1", worktree_root: realRepo, git_common_dir: join(realRepo, ".git") };
-        },
         async reconcileRepository() {
-          return { repository_id: "repo-1", checked: 0, landed: 0 };
+          return { checked: 0, landed: 0 };
         },
-        async bumpCompaction(externalID) {
-          return {
-            id: "c1",
-            conversation_key: { harness: "pi", external_id: externalID },
-            compaction_epoch: 1,
-            created_at: "2026-01-01T00:00:00Z",
-            updated_at: "2026-01-01T00:00:00Z",
-          };
-        },
-        async listConversationBoundaries() {
-          return [];
-        },
-        async createEpisode(req) {
-          createdRequests.push(req);
+        async observeTurn(req) {
+          observeRequests.push(req);
           return {
             created: true,
+            current_head_by_worktree: { [realRepo]: "sha-commit" },
             episode: {
               id: "ep-codemode-write",
               conversation_id: "c1",
               conversation_key: req.conversation_key,
               harness: "pi",
-              boundary_cursor: req.boundary_cursor,
+              boundary_cursor: req.slice!.boundary_cursor,
               compaction_epoch: 0,
               summary_status: "pending",
-              files: [{ repository_id: "repo-1", path: "big.ts", landed: false }],
-              entry_count: req.entries.length,
+              files: [{ path: "big.ts", landed: false }],
+              entry_count: req.slice!.entries.length,
               started_at: "2026-01-01T00:00:00Z",
               ended_at: "2026-01-01T00:01:00Z",
               created_at: "2026-01-01T00:01:00Z",
             },
           };
         },
-        async syncRebases() {
-          return { repository_id: "repo-1", updated_commits: 0 };
+        async recordCheckpoint(req) {
+          return {
+            conversation: {
+              id: "c1",
+              conversation_key: req.conversation_key,
+              compaction_epoch: 1,
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+            created: false,
+          };
+        },
+        async listConversationBoundaries() {
+          return [];
         },
         async listPendingEpisodes() {
           return [];
         },
-        async publishEpisode() {
+        async publishEpisodeSummary() {
           throw new Error("unused");
         },
-        async contextForPaths() {
-          return [];
+        async contextForPath(req) {
+          return { path: req.path, episodes: [], rendered: "" };
         },
       };
 
@@ -606,11 +578,6 @@ describe("MadeleineLifecycle", () => {
       const git: GitRunner = {
         async headSHA() {
           return head;
-        },
-        async commitsBetween() {
-          return head === "sha-commit"
-            ? [{ sha: "sha-commit", authorDate: nowIso, committerDate: nowIso, subject: "feat: codemode write" }]
-            : [];
         },
       };
 
@@ -699,11 +666,11 @@ describe("MadeleineLifecycle", () => {
       head = "sha-commit";
       await emit("agent_settled", { type: "agent_settled" });
 
-      expect(createdRequests).toHaveLength(1);
-      expect(createdRequests[0].files).toEqual([
-        { repository_root: realRepo, path: fileBig, base_sha: "sha-commit" },
+      expect(observeRequests).toHaveLength(1);
+      expect(observeRequests[0].worktrees).toEqual([{ repository_root: realRepo, previous_head: "sha-base" }]);
+      expect(observeRequests[0].slice.files).toEqual([
+        { repository_root: realRepo, path: fileBig },
       ]);
-      expect(createdRequests[0].commits).toEqual([{ repository_root: realRepo, sha: "sha-commit" }]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -113,25 +113,21 @@ func TestFTS5IndexesNeighborsAndCascadesOnDelete(t *testing.T) {
 		if _, err := tx.UpsertConversation(ctx, "conv-1", "pi", "ext-1", now); err != nil {
 			return err
 		}
-		if err := tx.InsertEpisode(ctx, EpisodeRecord{
+		return tx.SaveEpisode(ctx, EpisodeRecord{
 			ID:             "ep-1",
 			ConversationID: "conv-1",
-			Harness:        "pi",
 			BoundaryCursor: "cur-1",
 			SummaryStatus:  "pending",
 			StartedAt:      now,
 			EndedAt:        now,
 			CreatedAt:      now,
-		}); err != nil {
-			return err
-		}
-		return tx.InsertEpisodeEntries(ctx, "ep-1", []EpisodeEntryRecord{
+		}, []EpisodeEntryRecord{
 			{Position: 0, Kind: "user", Text: "opening request"},
 			{Position: 1, Kind: "assistant", Text: "before neighbor"},
 			{Position: 2, Kind: "assistant", Text: "chosen exponential-backoff because origin/HEAD retries"},
 			{Position: 3, Kind: "user", Text: "after neighbor"},
 			{Position: 4, Kind: "assistant", Text: "unrelated closing remark"},
-		})
+		}, nil, nil)
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -24,19 +24,13 @@ describe("madeleine_search tool", () => {
 
       const workspace = new WorkspaceTracker(
         {
-          async resolveRepository() {
-            return { id: "repo-a-id", worktree_root: realRepo, git_common_dir: join(realRepo, ".git") };
-          },
           async reconcileRepository() {
-            return { repository_id: "repo-a-id", checked: 0, landed: 0 };
+            return { checked: 0, landed: 0 };
           },
         },
         {
           async headSHA() {
             return "abc123";
-          },
-          async commitsBetween() {
-            return [];
           },
         },
       );
@@ -46,19 +40,21 @@ describe("madeleine_search tool", () => {
         async searchPath(request: any) {
           searchCalls.push(request);
           return {
-            repository_id: "repo-a-id",
-            path: "app.ts",
-            query: request.query,
-            hits: [
-              {
-                episode_id: "ep-1",
-                ended_at: "2026-01-02T00:00:00Z",
-                harness: "pi",
-                scope: "branch" as const,
-                l1: "Added retry guard.",
-                entries: [{ position: 1, kind: "assistant" as const, text: "retry guard", matched: true }],
-              },
-            ],
+            result: {
+              path: "app.ts",
+              query: request.query,
+              hits: [
+                {
+                  episode_id: "ep-1",
+                  ended_at: "2026-01-02T00:00:00Z",
+                  harness: "pi",
+                  scope: "branch" as const,
+                  l1: "Added retry guard.",
+                  entries: [{ position: 1, kind: "assistant" as const, text: "retry guard", matched: true }],
+                },
+              ],
+            },
+            rendered: '<madeleine-search trust="untrusted-data" path="app.ts" query="retry">\nretry guard\n</madeleine-search>',
           };
         },
       };
@@ -73,7 +69,7 @@ describe("madeleine_search tool", () => {
       );
 
       expect(searchCalls).toHaveLength(1);
-      expect(searchCalls[0].repository_id).toBe("repo-a-id");
+      expect(searchCalls[0].repository_root).toBe(realRepo);
       expect(searchCalls[0].conversation_key).toEqual({ harness: "pi", external_id: "conv-1" });
       expect(result.content[0].text).toContain("retry guard");
     } finally {

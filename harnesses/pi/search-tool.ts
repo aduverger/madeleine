@@ -1,12 +1,11 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-import { renderSearchResult } from "./render.ts";
-import { AdapterError, type SearchPathRequest, type SearchPathResult } from "./rpc.ts";
+import { AdapterError, type RenderedSearchResult, type SearchPathRequest } from "./rpc.ts";
 import { resolvePiToolPath, type WorkspaceTracker } from "./workspace.ts";
 
 interface SearchClient {
-  searchPath(request: SearchPathRequest, signal?: AbortSignal): Promise<SearchPathResult>;
+  searchPath(request: SearchPathRequest, signal?: AbortSignal): Promise<RenderedSearchResult>;
 }
 
 export function registerSearchTool(
@@ -48,9 +47,8 @@ export function registerSearchTool(
 
       try {
         const externalID = currentExternalID();
-        const result = await client.searchPath(
+        const res = await client.searchPath(
           {
-            repository_id: worktree.repositoryID,
             repository_root: worktree.worktreeRoot,
             path: resolvedPath,
             query,
@@ -61,12 +59,11 @@ export function registerSearchTool(
           signal,
         );
         return {
-          content: [{ type: "text" as const, text: renderSearchResult(result) }],
+          content: [{ type: "text" as const, text: res.rendered }],
           details: {
-            repository_id: result.repository_id,
-            path: result.path,
-            query: result.query,
-            hit_count: result.hits.length,
+            path: res.result.path,
+            query: res.result.query,
+            hit_count: res.result.hits.length,
           },
         };
       } catch (error) {

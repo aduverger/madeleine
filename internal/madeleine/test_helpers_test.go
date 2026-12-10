@@ -71,8 +71,8 @@ func setOriginHead(t *testing.T, repo, branch, targetSHA string) {
 	git(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+branch)
 }
 
-func sampleEntries(text string) []TranscriptEntry {
-	return []TranscriptEntry{
+func sampleEntries(text string) []TranscriptEntryInput {
+	return []TranscriptEntryInput{
 		{Kind: TranscriptEntryUser, Text: "Please update the handler."},
 		{Kind: TranscriptEntryAssistant, Text: text},
 		{Kind: TranscriptEntryMutation, Operation: "edit", Path: "handler.go", Status: "success"},

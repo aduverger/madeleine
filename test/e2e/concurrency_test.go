@@ -24,6 +24,9 @@ func TestConcurrentTier3ReadsEpisodeCreationPublishingAndReconciliation(t *testi
 	}
 	defer service.Close()
 
+	writeTestFile(t, repo, "README.md", "base\n")
+	baseSHA := commitAll(t, repo, "base")
+
 	const agents = 20
 	readerPaths := make([]string, agents)
 	for i := range agents {
@@ -38,36 +41,41 @@ func TestConcurrentTier3ReadsEpisodeCreationPublishingAndReconciliation(t *testi
 	// Seed landed Tier 3 Episodes for concurrent readers, plus pending Episodes for concurrent publishers.
 	pendingEpisodeIDs := make([]madeleine.EpisodeID, agents)
 	for i := range agents {
-		res, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+		res, err := service.ObserveTurn(ctx, madeleine.ObserveTurnRequest{
 			ConversationKey: madeleine.ConversationKey{
 				Harness:    madeleine.HarnessPi,
 				ExternalID: fmt.Sprintf("reader-%03d", i),
 			},
-			BoundaryCursor: "c1",
-			Entries:        sampleEntries(readerPaths[i]),
-			Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: readerPaths[i]}},
-			Commits:        []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: landedSHA}},
+			Worktrees: []madeleine.TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+			Slice: &madeleine.TurnSlice{
+				BoundaryCursor: "c1",
+				Entries:        sampleEntries(readerPaths[i]),
+				Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: readerPaths[i]}},
+			},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := service.PublishEpisodeSummary(ctx, madeleine.PublishEpisodeRequest{
-			EpisodeID: res.Episode.ID,
-			L1:        fmt.Sprintf("Seeded reader file %d", i),
-			L2:        "Landed before concurrent reads",
-		}); err != nil {
+		if _, err := service.PublishEpisodeSummary(
+			ctx,
+			res.Episode.ID,
+			fmt.Sprintf("Seeded reader file %d", i),
+			"Landed before concurrent reads",
+		); err != nil {
 			t.Fatal(err)
 		}
 
 		pubPath := fmt.Sprintf("publisher/%03d.go", i)
-		pubRes, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+		pubRes, err := service.RecordCheckpoint(ctx, madeleine.RecordCheckpointRequest{
 			ConversationKey: madeleine.ConversationKey{
 				Harness:    madeleine.HarnessAGY,
 				ExternalID: fmt.Sprintf("publisher-%03d", i),
 			},
-			BoundaryCursor: "p1",
-			Entries:        sampleEntries(pubPath),
-			Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: pubPath}},
+			Slice: &madeleine.TurnSlice{
+				BoundaryCursor: "p1",
+				Entries:        sampleEntries(pubPath),
+				Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: pubPath}},
+			},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -76,10 +84,7 @@ func TestConcurrentTier3ReadsEpisodeCreationPublishingAndReconciliation(t *testi
 	}
 
 	// Land all seeded reader commits so Tier 3 reads run purely against SQLite.
-	rec, err := service.ReconcileRepository(ctx, madeleine.ReconcileRepositoryRequest{
-		RepositoryRoot: repo,
-		BatchLimit:     agents,
-	})
+	rec, err := service.ReconcileRepository(ctx, repo, agents)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +96,7 @@ func TestConcurrentTier3ReadsEpisodeCreationPublishingAndReconciliation(t *testi
 	operationErrors := make(chan error, agents*3+2)
 	var workers sync.WaitGroup
 
-	// Concurrent readers (Tier 3), writers (CreateEpisode), publishers (PublishEpisodeSummary),
+	// Concurrent readers (Tier 3), writers (ObserveTurn), publishers (PublishEpisodeSummary),
 	// and reconcilers (ReconcileRepository).
 	for i := range agents {
 		workers.Add(3)
@@ -99,16 +104,16 @@ func TestConcurrentTier3ReadsEpisodeCreationPublishingAndReconciliation(t *testi
 			defer workers.Done()
 			<-start
 			for range 20 {
-				contexts, err := service.ContextForPaths(ctx, madeleine.ContextRequest{
+				fc, err := service.ContextForPath(ctx, madeleine.ContextRequest{
 					RepositoryRoot: repo,
-					Paths:          []string{readerPaths[i]},
+					Path:           readerPaths[i],
 				})
 				if err != nil {
 					operationErrors <- err
 					return
 				}
-				if len(contexts) != 1 || len(contexts[0].Episodes) != 1 || contexts[0].Episodes[0].Scope != madeleine.ScopeLanded {
-					operationErrors <- fmt.Errorf("reader %d got incomplete Tier 3 context: %#v", i, contexts)
+				if len(fc.Episodes) != 1 || fc.Episodes[0].Scope != madeleine.ScopeLanded {
+					operationErrors <- fmt.Errorf("reader %d got incomplete Tier 3 context: %#v", i, fc)
 					return
 				}
 			}
@@ -117,15 +122,17 @@ func TestConcurrentTier3ReadsEpisodeCreationPublishingAndReconciliation(t *testi
 			defer workers.Done()
 			<-start
 			path := fmt.Sprintf("writer/%03d.go", i)
-			res, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+			res, err := service.ObserveTurn(ctx, madeleine.ObserveTurnRequest{
 				ConversationKey: madeleine.ConversationKey{
 					Harness:    madeleine.HarnessPi,
 					ExternalID: fmt.Sprintf("writer-%03d", i),
 				},
-				BoundaryCursor: "w1",
-				Entries:        sampleEntries(path),
-				Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: path}},
-				Commits:        []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: landedSHA}},
+				Worktrees: []madeleine.TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+				Slice: &madeleine.TurnSlice{
+					BoundaryCursor: "w1",
+					Entries:        sampleEntries(path),
+					Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: path}},
+				},
 			})
 			if err != nil {
 				operationErrors <- err
@@ -138,11 +145,12 @@ func TestConcurrentTier3ReadsEpisodeCreationPublishingAndReconciliation(t *testi
 		go func() {
 			defer workers.Done()
 			<-start
-			if _, err := service.PublishEpisodeSummary(ctx, madeleine.PublishEpisodeRequest{
-				EpisodeID: pendingEpisodeIDs[i],
-				L1:        fmt.Sprintf("Published agent %d", i),
-				L2:        "Concurrent publication test",
-			}); err != nil {
+			if _, err := service.PublishEpisodeSummary(
+				ctx,
+				pendingEpisodeIDs[i],
+				fmt.Sprintf("Published agent %d", i),
+				"Concurrent publication test",
+			); err != nil {
 				operationErrors <- err
 			}
 		}()
@@ -153,10 +161,7 @@ func TestConcurrentTier3ReadsEpisodeCreationPublishingAndReconciliation(t *testi
 		go func() {
 			defer workers.Done()
 			<-start
-			if _, err := service.ReconcileRepository(ctx, madeleine.ReconcileRepositoryRequest{
-				RepositoryRoot: repo,
-				BatchLimit:     25,
-			}); err != nil {
+			if _, err := service.ReconcileRepository(ctx, repo, 25); err != nil {
 				operationErrors <- err
 			}
 		}()
@@ -170,8 +175,8 @@ func TestConcurrentTier3ReadsEpisodeCreationPublishingAndReconciliation(t *testi
 	}
 }
 
-func sampleEntries(path string) []madeleine.TranscriptEntry {
-	return []madeleine.TranscriptEntry{
+func sampleEntries(path string) []madeleine.TranscriptEntryInput {
+	return []madeleine.TranscriptEntryInput{
 		{Kind: madeleine.TranscriptEntryUser, Text: "Update " + path},
 		{Kind: madeleine.TranscriptEntryAssistant, Text: "Applied deterministic update for " + path},
 		{Kind: madeleine.TranscriptEntryMutation, Operation: "write", Path: path, Status: "success"},

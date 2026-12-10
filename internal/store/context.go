@@ -5,78 +5,14 @@ import (
 	"database/sql"
 )
 
-func (db *DB) LandedEpisodesForPaths(
+func (db *DB) LandedEpisodesForPath(
 	ctx context.Context,
-	repositoryID string,
-	paths []string,
+	repositoryID, path string,
 	excludeConversationID string,
 	excludeCompactionEpoch int,
-	limitPerPath int,
+	limit int,
 ) ([]PathEpisodeCandidate, error) {
-	if len(paths) == 0 {
-		return nil, nil
-	}
-
-	args := make([]any, 0, len(paths)+4)
-	args = append(args, repositoryID)
-	for _, path := range paths {
-		args = append(args, path)
-	}
-
-	antiEchoClause := ""
-	if excludeConversationID != "" {
-		antiEchoClause = " AND NOT (e.conversation_id = ? AND e.compaction_epoch = ?)"
-		args = append(args, excludeConversationID, excludeCompactionEpoch)
-	}
-
-	fromWhere := `
-		FROM episode_files f
-		JOIN episodes e ON e.id = f.episode_id
-		WHERE f.repository_id = ? AND f.landed = 1 AND f.path IN (` + placeholders(len(paths)) + `)` + antiEchoClause
-
-	var query string
-	if limitPerPath > 0 {
-		query = `
-			WITH ranked AS (
-				SELECT f.path, e.id, e.conversation_id, e.compaction_epoch, e.harness,
-				       e.summary_status, e.l1, e.ended_at,
-				       ROW_NUMBER() OVER (
-				           PARTITION BY f.path
-				           ORDER BY e.ended_at DESC, e.id DESC
-				       ) AS position` + fromWhere + `
-			)
-			SELECT path, id, conversation_id, compaction_epoch, harness, summary_status, l1, ended_at
-			FROM ranked
-			WHERE position <= ?
-			ORDER BY path ASC, ended_at DESC, id DESC`
-		args = append(args, limitPerPath)
-	} else {
-		query = `
-			SELECT f.path, e.id, e.conversation_id, e.compaction_epoch, e.harness,
-			       e.summary_status, e.l1, e.ended_at` + fromWhere + `
-			ORDER BY f.path ASC, e.ended_at DESC, e.id DESC`
-	}
-
-	return queryPathCandidates(ctx, db.db, true, query, args...)
-}
-
-func (db *DB) UnlandedCandidatesForPaths(
-	ctx context.Context,
-	repositoryID string,
-	paths []string,
-	excludeConversationID string,
-	excludeCompactionEpoch int,
-) ([]PathEpisodeCandidate, error) {
-	if len(paths) == 0 {
-		return nil, nil
-	}
-
-	args := make([]any, 0, len(paths)+3)
-	args = append(args, repositoryID)
-	for _, path := range paths {
-		args = append(args, path)
-	}
-
+	args := []any{repositoryID, path}
 	antiEchoClause := ""
 	if excludeConversationID != "" {
 		antiEchoClause = " AND NOT (e.conversation_id = ? AND e.compaction_epoch = ?)"
@@ -84,13 +20,41 @@ func (db *DB) UnlandedCandidatesForPaths(
 	}
 
 	query := `
-		SELECT f.path, e.id, e.conversation_id, e.compaction_epoch, e.harness,
+		SELECT e.id, e.conversation_id, e.compaction_epoch, c.harness,
 		       e.summary_status, e.l1, e.ended_at
 		FROM episode_files f
 		JOIN episodes e ON e.id = f.episode_id
-		WHERE f.repository_id = ? AND f.landed = 0 AND f.path IN (` + placeholders(len(paths)) + `)` + antiEchoClause + `
-		ORDER BY f.path ASC, e.ended_at DESC, e.id DESC`
+		JOIN conversations c ON c.id = e.conversation_id
+		WHERE f.repository_id = ? AND f.landed = 1 AND f.path = ?` + antiEchoClause + `
+		ORDER BY e.ended_at DESC, e.id DESC`
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	return queryPathCandidates(ctx, db.db, true, query, args...)
+}
 
+func (db *DB) UnlandedCandidatesForPath(
+	ctx context.Context,
+	repositoryID, path string,
+	excludeConversationID string,
+	excludeCompactionEpoch int,
+) ([]PathEpisodeCandidate, error) {
+	args := []any{repositoryID, path}
+	antiEchoClause := ""
+	if excludeConversationID != "" {
+		antiEchoClause = " AND NOT (e.conversation_id = ? AND e.compaction_epoch = ?)"
+		args = append(args, excludeConversationID, excludeCompactionEpoch)
+	}
+
+	query := `
+		SELECT e.id, e.conversation_id, e.compaction_epoch, c.harness,
+		       e.summary_status, e.l1, e.ended_at
+		FROM episode_files f
+		JOIN episodes e ON e.id = f.episode_id
+		JOIN conversations c ON c.id = e.conversation_id
+		WHERE f.repository_id = ? AND f.landed = 0 AND f.path = ?` + antiEchoClause + `
+		ORDER BY e.ended_at DESC, e.id DESC`
 	return queryPathCandidates(ctx, db.db, false, query, args...)
 }
 
@@ -145,7 +109,6 @@ func queryPathCandidates(
 			endedAt   string
 		)
 		if err := rows.Scan(
-			&candidate.Path,
 			&candidate.EpisodeID,
 			&candidate.ConversationID,
 			&candidate.CompactionEpoch,
