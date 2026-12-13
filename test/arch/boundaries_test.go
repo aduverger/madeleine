@@ -98,14 +98,17 @@ func TestExportedInterfacesMatchSnapshot(t *testing.T) {
 	actual := renderInterfacesSnapshot(t, root)
 	snapshotPath := filepath.Join(root, "docs", "interfaces.txt")
 
+	raw, err := os.ReadFile(snapshotPath)
 	if os.Getenv("UPDATE_INTERFACES") == "1" {
-		if err := os.WriteFile(snapshotPath, []byte(actual), 0o644); err != nil {
-			t.Fatalf("write %s: %v", snapshotPath, err)
+		if err == nil && strings.ReplaceAll(string(raw), "\r\n", "\n") == actual {
+			return
+		}
+		if writeErr := os.WriteFile(snapshotPath, []byte(actual), 0o644); writeErr != nil {
+			t.Fatalf("write %s: %v", snapshotPath, writeErr)
 		}
 		return
 	}
 
-	raw, err := os.ReadFile(snapshotPath)
 	if err != nil {
 		t.Fatalf("read %s (run UPDATE_INTERFACES=1 go test ./test/arch to generate): %v", snapshotPath, err)
 	}
@@ -142,7 +145,7 @@ func TestPiHarnessStaysThin(t *testing.T) {
 		},
 		{
 			name:    "summary prompt or parser duplication",
-			pattern: regexp.MustCompile(`Summarize this coding-agent|Respond with JSON|\bparseSummary\b|\bbuildSummaryPrompt\b`),
+			pattern: regexp.MustCompile(`Create a Madeleine Episode summary|Return exactly one JSON object|Summary prompt version|\b(?:summaryInstructions|summaryPromptVersion|episodeSummaryPrompt|buildSummaryPrompt|renderSummaryInput|validateSummary|parseSummary)\b`),
 		},
 		{
 			name:    "git history/diff/patch/merge-base inspection (must live in Go)",
