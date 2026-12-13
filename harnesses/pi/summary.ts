@@ -46,7 +46,7 @@ export class SummaryQueue {
 
       for (const item of pending) {
         if (controller.signal.aborted) return;
-        const episodeID = item.episode.id;
+        const episodeID = item.episode_id;
         if (this.attemptedEpisodeIDs.has(episodeID)) continue;
         this.attemptedEpisodeIDs.add(episodeID);
 

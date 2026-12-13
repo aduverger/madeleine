@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 
 import type { TranscriptEntryInput } from "./transcript.ts";
 
-const protocolVersion = 3;
+const protocolVersion = 4;
 const defaultTimeoutMs = 5_000;
 const defaultBackgroundTimeoutMs = 30_000;
 const defaultMaxOutputBytes = 16 * 1024 * 1024;
@@ -52,19 +52,6 @@ export interface ConversationKey {
 
 export type SummaryStatus = "pending" | "published";
 
-export interface EpisodeRef {
-  id: string;
-}
-
-export interface EpisodeDetailRef {
-  id: string;
-  summary_status: SummaryStatus;
-}
-
-export interface EpisodeSummaryRef {
-  episode_id: string;
-}
-
 export interface EpisodeFileInput {
   repository_root: string;
   path: string;
@@ -91,7 +78,7 @@ export interface ObserveTurnRequest {
 }
 
 export interface ObserveTurnResult {
-  episode?: EpisodeRef;
+  episode_id?: string;
   created: boolean;
   current_head_by_worktree?: Record<string, string>;
 }
@@ -102,12 +89,12 @@ export interface RecordCheckpointRequest {
 }
 
 export interface RecordCheckpointResult {
-  episode?: EpisodeRef;
+  episode_id?: string;
   created: boolean;
 }
 
 export interface PendingSummaryJob {
-  episode: EpisodeRef;
+  episode_id: string;
   prompt: string;
 }
 
@@ -124,25 +111,21 @@ export interface ContextRequest {
 }
 
 export interface RenderedFileContext {
-  path: string;
-  episodes: EpisodeSummaryRef[];
+  episode_ids: string[];
   rendered: string;
 }
 
 export interface RenderedEpisode {
-  episode: EpisodeDetailRef;
+  episode_id: string;
+  summary_status: SummaryStatus;
   rendered: string;
 }
 
-export interface TranscriptSummary {
+export interface RenderedTranscript {
   episode_id: string;
   query?: string;
   next_offset?: number;
   total_count: number;
-}
-
-export interface RenderedTranscript {
-  transcript: TranscriptSummary;
   rendered: string;
 }
 
@@ -154,11 +137,9 @@ export interface SearchPathRequest {
 }
 
 export interface RenderedSearchResult {
-  result: {
-    path: string;
-    query: string;
-    hits: unknown[];
-  };
+  path: string;
+  query: string;
+  hit_count: number;
   rendered: string;
 }
 
@@ -258,7 +239,7 @@ export class RPCClient {
     await this.call(
       "episode.publish",
       { episode_id: episodeID, raw_response: rawResponse },
-      validateEpisodeRef,
+      validatePublishResponse,
       signal,
     );
   }
@@ -465,19 +446,17 @@ function validateStatusSummary(value: unknown): StatusSummary {
   };
 }
 
-function validateEpisodeRef(value: unknown): EpisodeRef {
-  if (!isObject(value) || typeof value.id !== "string") throw invalidResult();
-  return { id: value.id };
-}
-
 function validateObserveTurnResult(value: unknown): ObserveTurnResult {
-  if (!isObject(value) || typeof value.created !== "boolean") throw invalidResult();
-  const episode = value.episode !== undefined ? validateEpisodeRef(value.episode) : undefined;
-  if (value.current_head_by_worktree !== undefined && !isStringRecord(value.current_head_by_worktree)) {
+  if (
+    !isObject(value) ||
+    typeof value.created !== "boolean" ||
+    (value.episode_id !== undefined && typeof value.episode_id !== "string") ||
+    (value.current_head_by_worktree !== undefined && !isStringRecord(value.current_head_by_worktree))
+  ) {
     throw invalidResult();
   }
   return {
-    ...(episode ? { episode } : {}),
+    ...(value.episode_id !== undefined ? { episode_id: value.episode_id } : {}),
     created: value.created,
     ...(value.current_head_by_worktree
       ? { current_head_by_worktree: value.current_head_by_worktree }
@@ -486,10 +465,15 @@ function validateObserveTurnResult(value: unknown): ObserveTurnResult {
 }
 
 function validateRecordCheckpointResult(value: unknown): RecordCheckpointResult {
-  if (!isObject(value) || typeof value.created !== "boolean") throw invalidResult();
-  const episode = value.episode !== undefined ? validateEpisodeRef(value.episode) : undefined;
+  if (
+    !isObject(value) ||
+    typeof value.created !== "boolean" ||
+    (value.episode_id !== undefined && typeof value.episode_id !== "string")
+  ) {
+    throw invalidResult();
+  }
   return {
-    ...(episode ? { episode } : {}),
+    ...(value.episode_id !== undefined ? { episode_id: value.episode_id } : {}),
     created: value.created,
   };
 }
@@ -497,12 +481,15 @@ function validateRecordCheckpointResult(value: unknown): RecordCheckpointResult 
 function validatePendingSummaryJobs(value: unknown): PendingSummaryJob[] {
   if (!Array.isArray(value)) throw invalidResult();
   return value.map((item) => {
-    if (!isObject(item) || typeof item.prompt !== "string") throw invalidResult();
-    return {
-      episode: validateEpisodeRef(item.episode),
-      prompt: item.prompt,
-    };
+    if (!isObject(item) || typeof item.episode_id !== "string" || typeof item.prompt !== "string") {
+      throw invalidResult();
+    }
+    return { episode_id: item.episode_id, prompt: item.prompt };
   });
+}
+
+function validatePublishResponse(value: unknown): void {
+  if (!isObject(value) || typeof value.episode_id !== "string") throw invalidResult();
 }
 
 function validateReconcileResult(value: unknown): ReconcileResult {
@@ -513,81 +500,66 @@ function validateReconcileResult(value: unknown): ReconcileResult {
 }
 
 function validateRenderedFileContext(value: unknown): RenderedFileContext {
-  if (
-    !isObject(value) ||
-    typeof value.path !== "string" ||
-    !Array.isArray(value.episodes) ||
-    typeof value.rendered !== "string"
-  ) {
-    throw invalidResult();
-  }
-  const episodes = value.episodes.map((episode) => {
-    if (!isObject(episode) || typeof episode.episode_id !== "string") throw invalidResult();
-    return { episode_id: episode.episode_id };
-  });
-  return { path: value.path, episodes, rendered: value.rendered };
+  if (!isObject(value) || typeof value.rendered !== "string") throw invalidResult();
+  return {
+    episode_ids: validateStringArray(value.episode_ids),
+    rendered: value.rendered,
+  };
 }
 
 function validateRenderedEpisode(value: unknown): RenderedEpisode {
   if (
     !isObject(value) ||
-    typeof value.rendered !== "string" ||
-    !isObject(value.episode) ||
-    typeof value.episode.id !== "string" ||
-    !isSummaryStatus(value.episode.summary_status)
+    typeof value.episode_id !== "string" ||
+    !isSummaryStatus(value.summary_status) ||
+    typeof value.rendered !== "string"
   ) {
     throw invalidResult();
   }
   return {
-    episode: {
-      id: value.episode.id,
-      summary_status: value.episode.summary_status,
-    },
+    episode_id: value.episode_id,
+    summary_status: value.summary_status,
     rendered: value.rendered,
   };
 }
 
 function validateRenderedTranscript(value: unknown): RenderedTranscript {
-  if (!isObject(value) || typeof value.rendered !== "string" || !isObject(value.transcript)) {
-    throw invalidResult();
-  }
-  const transcript = value.transcript;
   if (
-    typeof transcript.episode_id !== "string" ||
-    typeof transcript.total_count !== "number" ||
-    (transcript.query !== undefined && typeof transcript.query !== "string") ||
-    (transcript.next_offset !== undefined &&
-      (typeof transcript.next_offset !== "number" ||
-        !Number.isInteger(transcript.next_offset) ||
-        transcript.next_offset < 0))
+    !isObject(value) ||
+    typeof value.episode_id !== "string" ||
+    typeof value.total_count !== "number" ||
+    typeof value.rendered !== "string" ||
+    (value.query !== undefined && typeof value.query !== "string") ||
+    (value.next_offset !== undefined &&
+      (typeof value.next_offset !== "number" ||
+        !Number.isInteger(value.next_offset) ||
+        value.next_offset < 0))
   ) {
     throw invalidResult();
   }
   return {
-    transcript: {
-      episode_id: transcript.episode_id,
-      ...(transcript.query !== undefined ? { query: transcript.query } : {}),
-      ...(transcript.next_offset !== undefined ? { next_offset: transcript.next_offset } : {}),
-      total_count: transcript.total_count,
-    },
+    episode_id: value.episode_id,
+    ...(value.query !== undefined ? { query: value.query } : {}),
+    ...(value.next_offset !== undefined ? { next_offset: value.next_offset } : {}),
+    total_count: value.total_count,
     rendered: value.rendered,
   };
 }
 
 function validateRenderedSearchResult(value: unknown): RenderedSearchResult {
-  if (!isObject(value) || typeof value.rendered !== "string" || !isObject(value.result)) {
-    throw invalidResult();
-  }
-  const result = value.result;
-  if (typeof result.path !== "string" || typeof result.query !== "string" || !Array.isArray(result.hits)) {
+  if (
+    !isObject(value) ||
+    typeof value.path !== "string" ||
+    typeof value.query !== "string" ||
+    typeof value.hit_count !== "number" ||
+    typeof value.rendered !== "string"
+  ) {
     throw invalidResult();
   }
   return {
-    result: {
-      path: result.path,
-      query: result.query,
-      hits: result.hits,
-    },
+    path: value.path,
+    query: value.query,
+    hit_count: value.hit_count,
     rendered: value.rendered,
   };
 }

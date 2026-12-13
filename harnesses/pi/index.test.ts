@@ -53,8 +53,8 @@ describe("registerMadeleine (v0.2)", () => {
       async publishEpisodeSummary() {
         throw new Error("unused");
       },
-      async contextForPath(req) {
-        return { path: req.path, episodes: [], rendered: "" };
+      async contextForPath() {
+        return { episode_ids: [], rendered: "" };
       },
       async getEpisode() {
         throw new Error("unused");

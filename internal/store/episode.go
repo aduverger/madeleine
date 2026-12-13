@@ -8,7 +8,7 @@ import (
 )
 
 const selectEpisodeQuery = `
-	SELECT e.id, e.conversation_id, c.harness, c.external_id, e.boundary_cursor,
+	SELECT e.id, e.conversation_id, c.harness, e.boundary_cursor,
 	       e.compaction_epoch, e.summary_status, e.l1, e.l2,
 	       e.started_at, e.ended_at, e.created_at, e.published_at
 	FROM episodes e
@@ -406,7 +406,7 @@ func scanEpisodeRow(scanner rowScanner) (EpisodeRecord, error) {
 		publishedAtText sql.NullString
 	)
 	if err := scanner.Scan(
-		&record.ID, &record.ConversationID, &record.Harness, &record.ExternalID,
+		&record.ID, &record.ConversationID, &record.Harness,
 		&record.BoundaryCursor, &record.CompactionEpoch, &record.SummaryStatus,
 		&l1, &l2, &startedAtText, &endedAtText, &createdAtText, &publishedAtText,
 	); err != nil {

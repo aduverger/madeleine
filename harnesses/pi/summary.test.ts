@@ -38,7 +38,7 @@ describe("summary model selection and queue", () => {
     const seenPrompts: string[] = [];
     const pending: PendingSummaryJob[] = [
       {
-        episode: { id: "ep-1" },
+        episode_id: "ep-1",
         prompt: "Prebuilt Go summary prompt for ep-1",
       },
     ];
@@ -90,7 +90,7 @@ describe("summary model selection and queue", () => {
     const published: string[] = [];
     const pending: PendingSummaryJob[] = [
       {
-        episode: { id: "ep-aborted" },
+        episode_id: "ep-aborted",
         prompt: "Prebuilt prompt for ep-aborted",
       },
     ];

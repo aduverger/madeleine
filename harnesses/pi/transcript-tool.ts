@@ -40,10 +40,10 @@ export function registerTranscriptTool(
         return {
           content: [{ type: "text" as const, text: res.rendered }],
           details: {
-            episode_id: res.transcript.episode_id,
-            query: res.transcript.query,
-            next_offset: res.transcript.next_offset,
-            total_count: res.transcript.total_count,
+            episode_id: res.episode_id,
+            query: res.query,
+            next_offset: res.next_offset,
+            total_count: res.total_count,
           },
         };
       } catch (error) {

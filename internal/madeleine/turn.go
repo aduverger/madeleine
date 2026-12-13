@@ -396,7 +396,6 @@ func findOrCreateBoundaryEpisode(
 		ID:              string(episodeID),
 		ConversationID:  conversation.ID,
 		Harness:         string(key.Harness),
-		ExternalID:      key.ExternalID,
 		BoundaryCursor:  boundaryCursor,
 		CompactionEpoch: conversation.CompactionEpoch,
 		SummaryStatus:   string(SummaryStatusPending),

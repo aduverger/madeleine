@@ -141,7 +141,7 @@ When an agent reads exact `(repository_id, path)` inside Conversation `V` at `co
 - **Empty / throwaway runs:** Sessions that never compact and never commit create no Episode and incur zero LLM calls.
 
 ### Summarization Input, Prompt & Model Selection
-- **Input & Prompt (owned canonically by `internal/format`):** `format.BuildSummaryPrompt` formats the sanitized Episode slice, commits, and modified paths with 70/30 head+tail UTF-8 bounding (48 KiB budget) and explicitly asks for **why** (intent, architectural rationale, non-obvious invariants, rejected alternatives, caveats, and tests)—not restating what the code diff already shows. `format.ParseSummary` enforces strict JSON `{ "l1": "...", "l2": "..." }` with `l1` ≤ 400 Unicode characters. Over Protocol v3 RPC, `episode.list_pending` returns the Go-built `prompt` and `episode.publish` accepts `raw_response` directly so TypeScript harnesses never duplicate prompt construction or JSON validation.
+- **Input & Prompt (owned canonically by `internal/format`):** `format.BuildSummaryPrompt` formats the sanitized Episode slice, commits, and modified paths with 70/30 head+tail UTF-8 bounding (48 KiB budget) and explicitly asks for **why** (intent, architectural rationale, non-obvious invariants, rejected alternatives, caveats, and tests)—not restating what the code diff already shows. `format.ParseSummary` enforces strict JSON `{ "l1": "...", "l2": "..." }` with `l1` ≤ 400 Unicode characters. Over Protocol v4 RPC, `episode.list_pending` returns `{ episode_id, prompt }` and `episode.publish` accepts `{ episode_id, raw_response }` so TypeScript harnesses never duplicate prompt construction or JSON validation.
 - **Model selection (fast/mid tier, uncached sanitized slice beats cached frontier full context by ~10×):**
   - Explicit override: `MADELEINE_SUMMARY_MODEL` (respected by all harnesses).
   - **AGY:** Default `Hydrogen` via detached one-shot `madeleine summarize --harness agy` (file-locked single writer, exits immediately when the pending queue is empty—not a daemon), invoking:
@@ -255,7 +255,7 @@ Key indexes:
 ```text
 cmd/madeleine            executable entry point (-> cli)
 internal/cli             version, doctor, status, rpc, mcp, hook, reconcile, summarize
-internal/rpc             protocol v3 JSON-over-stdio dispatch (-> madeleine, format)
+internal/rpc             protocol v4 JSON-over-stdio dispatch (-> madeleine, format)
 internal/mcp             shared stateless stdio MCP server (-> madeleine, format)
 internal/harness/agy     AGY hook handlers, transcript parser, detached agy -p summarizer (-> madeleine, format, gitcmd)
 internal/format          canonical XML renderers (50 KiB / 2,000-line fitting), summary prompt & parser (-> madeleine)
@@ -263,7 +263,7 @@ internal/madeleine       domain *Service (10 domain + 2 ops + Close), 3-tier vis
 internal/store           SQLite persistence (*DB reads, *Tx writes, FTS5 queries; sole modernc.org/sqlite owner)
 internal/gitcmd          Git + gh subprocess execution, repository discovery & origin parsing
 internal/repopath        repository-relative path normalization
-harnesses/pi             @aduverger/pi-madeleine thin TypeScript Pi extension (Protocol v3)
+harnesses/pi             @aduverger/pi-madeleine thin TypeScript Pi extension (Protocol v4)
 harnesses/agy            native AGY plugin (plugin.json, hooks.json, mcp_config.json, rules/AGENTS.md)
 ```
 
@@ -272,23 +272,23 @@ harnesses/agy            native AGY plugin (plugin.json, hooks.json, mcp_config.
 - `docs/interfaces.txt` is an AST-generated snapshot of every exported symbol across `internal/*`, verified by `test/arch/boundaries_test.go` (`UPDATE_INTERFACES=1 go test ./test/arch` to update intentionally).
 - `test/arch/boundaries_test.go` also guards `harnesses/pi/*.ts` against re-introducing XML block assembly, summary prompt/parser duplication, or `git log`/`diff-tree`/`patch-id`/`merge-base` calls.
 
-### Protocol v3 RPC Methods (`madeleine rpc <method>`)
-1:1 mirror of `*madeleine.Service`'s 10 domain methods, enriched by `internal/format`:
-- `turn.observe` — observe worktree `HEAD` deltas, filter fresh commits, idempotently create an Episode (with auto-appended `commit` entries), sync rebased commit SHAs, and retroactively link uncommitted Tier 1 Episodes
-- `checkpoint.record` — atomically persist an optional uncommitted compaction slice and increment `compaction_epoch` for `(harness, external_id)`
+### Protocol v4 RPC Methods (`madeleine rpc <method>`)
+1:1 mirror of `*madeleine.Service`'s 10 domain methods, returning flat thin-adapter payloads enriched by `internal/format`:
+- `turn.observe` — observe worktree `HEAD` deltas, filter fresh commits, idempotently create an Episode (with auto-appended `commit` entries), sync rebased commit SHAs, and retroactively link uncommitted Tier 1 Episodes; returns `{ episode_id?, created, current_head_by_worktree? }`
+- `checkpoint.record` — atomically persist an optional uncommitted compaction slice and increment `compaction_epoch` for `(harness, external_id)`; returns `{ episode_id?, created }`
 - `conversation.boundaries` — list persisted `boundary_cursor` values for `(harness, external_id)` to rehydrate resumed sessions
-- `episode.list_pending` — list pending Episodes globally (oldest first) paired with their Go-built summary `prompt`
-- `episode.publish` — publish an Episode summary from `raw_response` (parsed and validated via `format.ParseSummary`)
-- `repository.reconcile` — bounded batch landing reconciliation (`origin/HEAD` ancestry + GitHub PR lookup + external-rebase fallback)
-- `context.for_path` — single-path 3-tier lookup accepting `exclude_episode_ids`, returning top-5 eligible Episodes plus Go-rendered `<madeleine-context>` XML
-- `episode.get` — unified L2 Episode detail plus Go-rendered `<madeleine-episode>` XML
-- `transcript.get` — FTS5 search (`query`) or paged verbatim entries by `episode_id` plus Go-rendered, 50 KiB / 2,000-line fitted `<madeleine-transcript>` XML with exact `next_offset`
-- `path.search` — FTS5 search across all eligible Episodes for exact `(repository_root, path)` plus Go-rendered `<madeleine-search>` XML
+- `episode.list_pending` — list pending Episodes globally (oldest first) as `{ episode_id, prompt }` pairs
+- `episode.publish` — publish an Episode summary from `{ episode_id, raw_response }` (parsed and validated via `format.ParseSummary`); returns `{ episode_id }`
+- `repository.reconcile` — bounded batch landing reconciliation (`origin/HEAD` ancestry + GitHub PR lookup + external-rebase fallback); returns `{ checked, landed }`
+- `context.for_path` — single-path 3-tier lookup accepting `exclude_episode_ids`; returns `{ episode_ids, rendered }` with Go-rendered `<madeleine-context>` XML
+- `episode.get` — returns `{ episode_id, summary_status, rendered }` with Go-rendered `<madeleine-episode>` XML
+- `transcript.get` — FTS5 search (`query`) or paged verbatim entries by `episode_id`; returns `{ episode_id, query?, next_offset?, total_count, rendered }` with 50 KiB / 2,000-line fitted `<madeleine-transcript>` XML
+- `path.search` — FTS5 search across all eligible Episodes for exact `(repository_root, path)`; returns `{ path, query, hit_count, rendered }` with Go-rendered `<madeleine-search>` XML
 
 ### Harness Adapters
 
 #### Pi (`harnesses/pi`)
-- Thin Protocol v3 TypeScript adapter: delegates all XML rendering, summary prompt construction/validation, commit/rebase discovery, and repository ID caching to Go.
+- Thin Protocol v4 TypeScript adapter: delegates all XML rendering, summary prompt construction/validation, commit/rebase discovery, and repository ID caching to Go.
 - Extension hooks: `session_start`, `before_agent_start`, `tool_result` (top-level and nested `codemode` read deduplication + mutation tracking), `user_bash`, `agent_settled`, `session_compact`, `session_shutdown`.
 - Tools: `madeleine_episode`, `madeleine_transcript`, `madeleine_search`.
 - Commands: `/madeleine status`, `/madeleine doctor`.

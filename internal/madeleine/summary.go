@@ -183,12 +183,8 @@ func episodeFromRecord(record store.EpisodeRecord, labels map[string]string) Epi
 		l2 = *record.L2
 	}
 	return Episode{
-		ID:             EpisodeID(record.ID),
-		ConversationID: ConversationID(record.ConversationID),
-		ConversationKey: ConversationKey{
-			Harness:    Harness(record.Harness),
-			ExternalID: record.ExternalID,
-		},
+		ID:              EpisodeID(record.ID),
+		ConversationID:  ConversationID(record.ConversationID),
 		Harness:         Harness(record.Harness),
 		BoundaryCursor:  record.BoundaryCursor,
 		CompactionEpoch: record.CompactionEpoch,

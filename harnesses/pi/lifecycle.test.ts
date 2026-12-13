@@ -61,8 +61,7 @@ describe("MadeleineLifecycle", () => {
           const excluded = new Set(req.exclude_episode_ids ?? []);
           const episodes = excluded.has(sharedEpisode.episode_id) ? [] : [sharedEpisode];
           return {
-            path: req.path,
-            episodes,
+            episode_ids: episodes.map((ep) => ep.episode_id),
             rendered: fakeRenderedContext(req.path, episodes),
           };
         },
@@ -176,7 +175,7 @@ describe("MadeleineLifecycle", () => {
           return {
             created: true,
             current_head_by_worktree: { [realRepo]: "sha-commit" },
-            episode: { id: "ep-user-bash" },
+            episode_id: "ep-user-bash",
           };
         },
         async recordCheckpoint(req) {
@@ -192,8 +191,8 @@ describe("MadeleineLifecycle", () => {
         async publishEpisodeSummary() {
           throw new Error("unused");
         },
-        async contextForPath(req) {
-          return { path: req.path, episodes: [], rendered: "" };
+        async contextForPath() {
+          return { episode_ids: [], rendered: "" };
         },
       };
 
@@ -346,17 +345,17 @@ describe("MadeleineLifecycle", () => {
           const excluded = new Set(req.exclude_episode_ids ?? []);
           if (req.path === fileA) {
             const episodes = [epShared].filter((ep) => !excluded.has(ep.episode_id));
-            return { path: "a.ts", episodes, rendered: fakeRenderedContext("a.ts", episodes) };
+            return { episode_ids: episodes.map((ep) => ep.episode_id), rendered: fakeRenderedContext("a.ts", episodes) };
           }
           if (req.path === fileB) {
             const episodes = [epShared, epOnlyB].filter((ep) => !excluded.has(ep.episode_id));
-            return { path: "b.ts", episodes, rendered: fakeRenderedContext("b.ts", episodes) };
+            return { episode_ids: episodes.map((ep) => ep.episode_id), rendered: fakeRenderedContext("b.ts", episodes) };
           }
           if (req.path === fileC) {
             const episodes = [epShared, epOnlyB, epOnlyC].filter((ep) => !excluded.has(ep.episode_id));
-            return { path: "c.ts", episodes, rendered: fakeRenderedContext("c.ts", episodes) };
+            return { episode_ids: episodes.map((ep) => ep.episode_id), rendered: fakeRenderedContext("c.ts", episodes) };
           }
-          return { path: req.path, episodes: [], rendered: "" };
+          return { episode_ids: [], rendered: "" };
         },
       };
 
@@ -586,7 +585,7 @@ describe("MadeleineLifecycle", () => {
           return {
             created: true,
             current_head_by_worktree: { [realRepo]: "sha-commit" },
-            episode: { id: "ep-codemode-write" },
+            episode_id: "ep-codemode-write",
           };
         },
         async recordCheckpoint() {
@@ -601,8 +600,8 @@ describe("MadeleineLifecycle", () => {
         async publishEpisodeSummary() {
           throw new Error("unused");
         },
-        async contextForPath(req) {
-          return { path: req.path, episodes: [], rendered: "" };
+        async contextForPath() {
+          return { episode_ids: [], rendered: "" };
         },
       };
 

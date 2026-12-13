@@ -14,10 +14,8 @@ describe("madeleine_episode tool", () => {
       async getEpisode(episodeID: string) {
         if (episodeID === "missing") throw new AdapterError("remote", "not found", "not_found");
         return {
-          episode: {
-            id: episodeID,
-            summary_status: "published" as const,
-          },
+          episode_id: episodeID,
+          summary_status: "published" as const,
           rendered: '<madeleine-episode trust="untrusted-data" episode_id="ep-1">\n[repo-a] a.ts [landed]\nL2 detailed brief\n</madeleine-episode>',
         };
       },

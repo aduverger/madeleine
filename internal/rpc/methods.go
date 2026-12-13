@@ -19,11 +19,6 @@ type listPendingParams struct {
 	Limit int `json:"limit,omitempty"`
 }
 
-type pendingEpisodeResponse struct {
-	Episode madeleine.Episode `json:"episode"`
-	Prompt  string            `json:"prompt"`
-}
-
 type publishEpisodeParams struct {
 	EpisodeID   madeleine.EpisodeID `json:"episode_id"`
 	RawResponse string              `json:"raw_response"`
@@ -34,29 +29,54 @@ type reconcileRepositoryParams struct {
 	BatchLimit     int    `json:"batch_limit,omitempty"`
 }
 
-type contextResponse struct {
-	Path     string                     `json:"path"`
-	Episodes []madeleine.EpisodeSummary `json:"episodes"`
-	Rendered string                     `json:"rendered"`
-}
-
 type episodeParams struct {
 	EpisodeID madeleine.EpisodeID `json:"episode_id"`
 }
 
+type observeTurnResponse struct {
+	EpisodeID             madeleine.EpisodeID `json:"episode_id,omitempty"`
+	Created               bool                `json:"created"`
+	CurrentHeadByWorktree map[string]string   `json:"current_head_by_worktree,omitempty"`
+}
+
+type recordCheckpointResponse struct {
+	EpisodeID madeleine.EpisodeID `json:"episode_id,omitempty"`
+	Created   bool                `json:"created"`
+}
+
+type pendingEpisodeResponse struct {
+	EpisodeID madeleine.EpisodeID `json:"episode_id"`
+	Prompt    string              `json:"prompt"`
+}
+
+type publishEpisodeResponse struct {
+	EpisodeID madeleine.EpisodeID `json:"episode_id"`
+}
+
+type contextResponse struct {
+	EpisodeIDs []madeleine.EpisodeID `json:"episode_ids"`
+	Rendered   string                `json:"rendered"`
+}
+
 type episodeResponse struct {
-	Episode  madeleine.Episode `json:"episode"`
-	Rendered string            `json:"rendered"`
+	EpisodeID     madeleine.EpisodeID     `json:"episode_id"`
+	SummaryStatus madeleine.SummaryStatus `json:"summary_status"`
+	Rendered      string                  `json:"rendered"`
 }
 
 type transcriptResponse struct {
-	Transcript madeleine.TranscriptView `json:"transcript"`
-	Rendered   string                   `json:"rendered"`
+	EpisodeID  madeleine.EpisodeID `json:"episode_id"`
+	Query      string              `json:"query,omitempty"`
+	NextOffset *int                `json:"next_offset,omitempty"`
+	TotalCount int                 `json:"total_count"`
+	Rendered   string              `json:"rendered"`
 }
 
 type searchPathResponse struct {
-	Result   madeleine.SearchPathResult `json:"result"`
-	Rendered string                     `json:"rendered"`
+	Path     string `json:"path"`
+	Query    string `json:"query"`
+	HitCount int    `json:"hit_count"`
+	Rendered string `json:"rendered"`
 }
 
 var methodHandlers = map[string]methodHandler{
@@ -77,7 +97,18 @@ func observeTurn(ctx context.Context, service *madeleine.Service, params json.Ra
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.ObserveTurn(ctx, request)
+	res, err := service.ObserveTurn(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	out := observeTurnResponse{
+		Created:               res.Created,
+		CurrentHeadByWorktree: res.CurrentHeadByWorktree,
+	}
+	if res.Episode != nil {
+		out.EpisodeID = res.Episode.ID
+	}
+	return out, nil
 }
 
 func recordCheckpoint(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
@@ -85,7 +116,15 @@ func recordCheckpoint(ctx context.Context, service *madeleine.Service, params js
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.RecordCheckpoint(ctx, request)
+	res, err := service.RecordCheckpoint(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	out := recordCheckpointResponse{Created: res.Created}
+	if res.Episode != nil {
+		out.EpisodeID = res.Episode.ID
+	}
+	return out, nil
 }
 
 func listConversationBoundaries(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
@@ -108,8 +147,8 @@ func listPendingEpisodes(ctx context.Context, service *madeleine.Service, params
 	result := make([]pendingEpisodeResponse, len(pending))
 	for i, item := range pending {
 		result[i] = pendingEpisodeResponse{
-			Episode: item.Episode,
-			Prompt:  format.BuildSummaryPrompt(item),
+			EpisodeID: item.Episode.ID,
+			Prompt:    format.BuildSummaryPrompt(item),
 		}
 	}
 	return result, nil
@@ -124,7 +163,11 @@ func publishEpisode(ctx context.Context, service *madeleine.Service, params json
 	if err != nil {
 		return nil, err
 	}
-	return service.PublishEpisodeSummary(ctx, request.EpisodeID, l1, l2)
+	ep, err := service.PublishEpisodeSummary(ctx, request.EpisodeID, l1, l2)
+	if err != nil {
+		return nil, err
+	}
+	return publishEpisodeResponse{EpisodeID: ep.ID}, nil
 }
 
 func reconcileRepository(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
@@ -144,10 +187,13 @@ func contextForPath(ctx context.Context, service *madeleine.Service, params json
 	if err != nil {
 		return nil, err
 	}
+	episodeIDs := make([]madeleine.EpisodeID, len(fc.Episodes))
+	for i, ep := range fc.Episodes {
+		episodeIDs[i] = ep.EpisodeID
+	}
 	return contextResponse{
-		Path:     fc.Path,
-		Episodes: fc.Episodes,
-		Rendered: format.RenderContext([]madeleine.FileContext{fc}),
+		EpisodeIDs: episodeIDs,
+		Rendered:   format.RenderContext([]madeleine.FileContext{fc}),
 	}, nil
 }
 
@@ -161,8 +207,9 @@ func getEpisode(ctx context.Context, service *madeleine.Service, params json.Raw
 		return nil, err
 	}
 	return episodeResponse{
-		Episode:  ep,
-		Rendered: format.RenderEpisode(ep),
+		EpisodeID:     ep.ID,
+		SummaryStatus: ep.SummaryStatus,
+		Rendered:      format.RenderEpisode(ep),
 	}, nil
 }
 
@@ -177,7 +224,10 @@ func getTranscript(ctx context.Context, service *madeleine.Service, params json.
 	}
 	rendered, fitted := format.RenderTranscript(view)
 	return transcriptResponse{
-		Transcript: fitted,
+		EpisodeID:  fitted.EpisodeID,
+		Query:      fitted.Query,
+		NextOffset: fitted.NextOffset,
+		TotalCount: fitted.TotalCount,
 		Rendered:   rendered,
 	}, nil
 }
@@ -192,7 +242,9 @@ func searchPath(ctx context.Context, service *madeleine.Service, params json.Raw
 		return nil, err
 	}
 	return searchPathResponse{
-		Result:   result,
+		Path:     result.Path,
+		Query:    result.Query,
+		HitCount: len(result.Hits),
 		Rendered: format.RenderSearch(result),
 	}, nil
 }
