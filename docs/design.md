@@ -1,6 +1,6 @@
-# Madeleine v0.2 Design
+# Madeleine Design
 
-- **Status:** target v0.2 architecture (replaces v0.1 MVP; implementation tracked in Plans [13](plan13.md), [14](plan14.md), and [15](plan15.md))
+- **Status:** implemented pre-v1 architecture (exported internal Go contracts enforced in [`docs/interfaces.txt`](interfaces.txt))
 - **Repository:** `github.com/aduverger/madeleine`
 - **License:** Apache-2.0
 
@@ -28,7 +28,7 @@ agent reads a file
 4. **Instant writes, never block UX.** Episode persistence takes ~20 ms synchronously with zero LLM calls. L1/L2 summarization runs asynchronously using a fast model and never blocks hooks or session exit.
 5. **Lossless evidence underneath summaries (Bitter Lesson).** Write-time L1/L2 summaries give proactive serendipity on `read` and stay friendly to small context windows, while the immutable sanitized Transcript indexed with SQLite FTS5 ensures exact details are never lost to lossy compression.
 6. **Fail open.** Missing binaries, Git errors, SQLite contention, offline `gh` lookups, or summary model failures never break normal agent tools.
-7. **Harness-agnostic core.** The Go binary owns storage, Git/rebase/landing logic, FTS5 retrieval, and a shared MCP server (`madeleine mcp`). Harnesses (`harnesses/pi`, `harnesses/agy`, and future adapters) are thin lifecycle/transcript adapters.
+7. **Harness-agnostic core with narrow module boundaries.** The Go binary owns storage, Git/rebase/landing logic, XML rendering and summary prompt/validation (`internal/format`), FTS5 retrieval, and a shared stateless MCP server (`madeleine mcp`). Harnesses (`harnesses/pi`, `harnesses/agy`, and future adapters) are thin lifecycle/transcript adapters. Package boundaries and exported APIs are enforced automatically by `depguard` and `test/arch/boundaries_test.go`.
 
 ## 3. Product Model
 
@@ -59,8 +59,8 @@ agent reads a file
 
 - Starting a session in a non-Git parent directory keeps Madeleine fully enabled. `madeleine doctor` reports repository status as informational rather than failing.
 - File reads and edits resolve their repository from the **target file's path**, not `ctx.cwd`. Non-Git files are ignored.
-- Adapters cache `directory -> worktree_root` via fast local `.git` lookup (skipping non-Git files with zero subprocesses) and cache `worktree_root -> repository_id` per session.
-- `internal/madeleine.Service` performs a **read-only** alias lookup first and only acquires a SQLite write transaction when registering a previously unseen repository or alias.
+- Adapters cache `directory -> worktree_root` via fast local `.git` lookup (skipping non-Git files with zero subprocesses) and pass worktree roots and file paths directly to Go.
+- `internal/madeleine.Service` hides `repository_id` internally behind a thread-safe `worktree_root -> repository_id` cache and a **read-only** alias lookup first, only acquiring a SQLite write transaction when registering a previously unseen repository or alias.
 - `madeleine_episode` and `madeleine_transcript` resolve directly by `episode_id` (unguessable UUIDv7 in a local single-user database) and label modified paths by repository name/origin. They do not gate on `ctx.cwd`.
 
 ## 5. Change Attribution, Commit Observation & Rebase/Squash Survival
@@ -68,25 +68,26 @@ agent reads a file
 ### 5.1 Harness-tracked file paths
 Intentional file attribution comes exclusively from the harness's structured `edit`/`write` mutations (extracted straight from the active session branch/transcript at Episode creation—no live per-edit `record_write` RPCs). This avoids indexing lockfiles, generated files, or mass-formatted files the agent never reasoned about.
 
-*(Future human-commit extensibility: because Episodes are anchored to harness-edited `(repository, path)` and record `base_sha`, external commit linkers such as post-edit `blob_sha` matching or an opt-in hook can populate `episode_commits` later without changing the Episode model.)*
+*(Future human-commit extensibility: because Episodes are anchored to harness-edited `(repository, path)` rows, external commit linkers or an opt-in hook can populate `episode_commits` later without changing the Episode model.)*
 
 ### 5.2 Lightweight commit observation
 Rather than checking `HEAD` before and after every shell command or installing Git hooks:
 
 1. Record the initial `HEAD` of each worktree when a session first touches it (and refresh at turn start).
-2. At turn completion (`agent_settled` and `user_bash` in Pi; `Stop` in AGY), check `HEAD` once for each worktree touched during that turn.
-3. If `HEAD` moved, inspect commits reachable from new `HEAD` not reachable from old `HEAD` (capped at 50 commits; ignore merges/pulls of old history by filtering commits with `author_date >= turn_start` OR matching an existing unlanded Episode via rebase detection below).
-4. For each genuinely new commit `C`, record in `episode_commits`:
+2. At turn completion (`agent_settled` and `user_bash` in Pi; `Stop` in AGY), pass touched worktrees `(repository_root, previous_head)` plus any unsaved sanitized turn slice to `ObserveTurn`.
+3. Inside `ObserveTurn`, Go reads current `HEAD` and (when `previous_head` is present and changed) inspects commits in `previous_head..HEAD` (capped at 50 commits), filtering fresh commits (`author_date` or `committer_date >= turn_started_at - 5s`) so merges/pulls of old history are ignored while rebase sync still updates unlanded commits.
+4. For each fresh commit `C`, Go records in `episode_commits`:
    - `original_sha` and `current_sha` (initially `C`)
    - `patch_id` (`git diff-tree -p --root <C> | git patch-id --stable`)
-   - `author_email`, `author_date` (exact ISO-8601 timestamp), `subject`, and current `branch` (empty if detached).
+   - `author_email`, `author_date` (exact ISO-8601 timestamp), `subject`, and current `branch` (empty if detached)
+   and auto-appends a `kind="commit"` transcript entry so commit subjects are FTS5-searchable identically across all harnesses.
 
 ### 5.3 Surviving `git rebase origin/main` and `git commit --amend`
 When a commit `A` is rebased onto `main` as `A'`, its SHA and committer timestamp change, **but Git preserves two strong fingerprints**:
 1. Exact `patch_id` (identical across clean rebases), and
 2. Exact `(author_email, author_date, subject)` (preserved by Git even across merge-conflict resolution).
 
-Whenever Madeleine sees unlinked commits in `origin/HEAD..HEAD` (at turn completion or session start):
+Whenever Madeleine sees unlinked commits in `origin/HEAD..HEAD` or fresh commits pushed directly to the default branch (inside `ObserveTurn`):
 - Match each candidate commit against unlanded `episode_commits` rows for that repository using `patch_id` first, then `(author_email, author_date, subject)`.
 - On a match: update `current_sha = A'` on the existing `episode_commits` row instead of creating a bogus "rebase Episode."
 - On an in-session amend where `(author_email, author_date, subject)` matches *and* the turn also had new harness edits: update `current_sha = A'` on the existing row *and* create the new Episode linked to `A'` (multiple Episodes may share one commit SHA).
@@ -127,21 +128,20 @@ When an agent reads exact `(repository_id, path)` inside Conversation `V` at `co
 4. Agent resumes with a small context window and re-reads `A`. Because `C1` is an ancestor of `HEAD` (Tier 2) and `E1.compaction_epoch < E + 1`, Madeleine immediately injects `E1`'s L1 (falling back to `C1`'s subject if read before the ~1–2 s summary finishes) and allows drilling into `E1`'s L2 or FTS5 Transcript.
 5. If a harness compacts *without* committing first, Madeleine creates uncommitted Episode `E1` (Tier 1) from the evicted slice; if a later commit in the same Conversation touches those files, `C1` attaches retroactively to `E1` so it graduates cleanly to Tier 2 and Tier 3.
 
-**Deduplication:** Injection deduplication is kept **in memory** per compaction epoch and keyed by `episode_id` (not persisted to Pi JSONL). Reading 10 files touched by one Episode injects its full L1 once per compaction epoch rather than repeating the same block 10 times. Compaction clears the set.
+**Deduplication & top-5 cap:** Injection deduplication is kept per compaction epoch and keyed by `episode_id` (in-memory in Pi; per-conversation state file in AGY). `ContextForPath` serves a single path, selects at most the **5 newest eligible Episodes** ordered by `ended_at DESC, id DESC`, and then filters out `exclude_episode_ids`—preventing repeated reads of the same file from trickling out older Episodes beyond the L1 cap. Compaction clears the seen set.
 
-Return at most the **5 newest eligible Episodes** per read, ordered by `ended_at DESC, id DESC`.
+**Stateless MCP scope for `madeleine_search`:** `madeleine mcp` is intentionally stateless and conversation-agnostic, so `madeleine_search` invoked over MCP queries Tier 3 (landed) and Tier 2 (branch-local) Episodes without requiring a `conversation_key`. Harnesses with native session state (such as Pi's `madeleine_search` tool) pass `conversation_key` so same-session Tier 1 uncommitted Episodes are also searchable.
 
 ## 7. Episode Boundaries & Fast Async Summarization
 
 ### Boundaries
-- **Observed commit (`agent_settled` / `user_bash` in Pi; `Stop` in AGY):** Extract the sanitized branch slice from the latest previous Episode boundary on the active branch up to the current leaf. If the slice contains harness edits, persist the `pending` Episode + entries + files + commits in one ~20 ms SQLite transaction. Also link the new commit to any earlier uncommitted Tier 1 Episodes in the same Conversation whose paths overlap the commit.
-- **Compaction (`session_compact` in Pi; detected compaction marker in AGY if present):** Extract the evicted prefix `(prev_boundary .. parent(firstKeptEntryId)]`. If it contains unsaved harness edits, persist a `pending` Tier 1 Episode (~20 ms). Always bump `compaction_epoch` and clear in-memory injection dedup.
+- **Observed turn (`agent_settled` / `user_bash` in Pi; `Stop` in AGY):** Extract the sanitized branch slice from the latest previous Episode boundary on the active branch up to the current leaf and call `ObserveTurn`. If fresh commits exist and the slice contains harness edits, Go persists the `pending` Episode + entries (including auto-appended `commit` entries) + files + commits in one ~20 ms SQLite transaction, updates rebased commit SHAs, and links matching earlier uncommitted Tier 1 Episodes in the same Conversation (guarded by timestamp). When no new Episode is created (commit-only or rebase-only turn), `ObserveTurn` still syncs rebased SHAs and links Tier 1 Episodes to fresh commits (including direct-to-default-branch commit+push).
+- **Compaction (`session_compact` in Pi; detected `CHECKPOINT` in AGY `transcript_full.jsonl`):** Extract the evicted prefix and call `RecordCheckpoint`, which atomically saves any unsaved harness edits as a `pending` Tier 1 Episode (~20 ms) and increments `compaction_epoch` in one transaction. Harnesses clear per-epoch injection deduplication.
 - **Session shutdown:** **Never runs LLM calls.** Exits immediately; any unfinished async summary remains `pending` in SQLite and is drained globally on the next session start in any directory.
 - **Empty / throwaway runs:** Sessions that never compact and never commit create no Episode and incur zero LLM calls.
 
 ### Summarization Input, Prompt & Model Selection
-- **Input:** Only the bounded, sanitized Episode slice (~3k–12k tokens; strips system prompts, tool schemas, read outputs, file bodies, thinking blocks, and recursive `<madeleine-context>` blocks) plus the Episode's commit messages and normalized modified paths. Because Episodes are bounded by commits and compactions, inputs normally fit cleanly in one context window; if an oversized Episode ever exceeds a safe token cap, apply a single bounded truncation/chunk pass rather than maintaining complex multi-level recursion.
-- **Prompt:** Explicitly asks for **why** (intent, architectural rationale, non-obvious invariants, rejected alternatives, caveats, and tests)—not restating what the code diff already shows. Strict JSON `{ "l1": "...", "l2": "..." }` with `l1` ≤ 400 Unicode characters.
+- **Input & Prompt (owned canonically by `internal/format`):** `format.BuildSummaryPrompt` formats the sanitized Episode slice, commits, and modified paths with 70/30 head+tail UTF-8 bounding (48 KiB budget) and explicitly asks for **why** (intent, architectural rationale, non-obvious invariants, rejected alternatives, caveats, and tests)—not restating what the code diff already shows. `format.ParseSummary` enforces strict JSON `{ "l1": "...", "l2": "..." }` with `l1` ≤ 400 Unicode characters. Over Protocol v3 RPC, `episode.list_pending` returns the Go-built `prompt` and `episode.publish` accepts `raw_response` directly so TypeScript harnesses never duplicate prompt construction or JSON validation.
 - **Model selection (fast/mid tier, uncached sanitized slice beats cached frontier full context by ~10×):**
   - Explicit override: `MADELEINE_SUMMARY_MODEL` (respected by all harnesses).
   - **AGY:** Default `Hydrogen` via detached one-shot `madeleine summarize --harness agy` (file-locked single writer, exits immediately when the pending queue is empty—not a daemon), invoking:
@@ -151,11 +151,11 @@ Return at most the **5 newest eligible Episodes** per read, ordered by `ended_at
     with `MADELEINE_SUMMARIZING=1` so hooks exit immediately without recursion.
   - **Pi:** Async in-process via `ctx.modelRegistry` (draining all `pending` Episodes globally across conversations/cwds, oldest first). Auto-selects an authenticated fast/mid model for the active provider (e.g., Anthropic Sonnet/Haiku, OpenAI Terra/Luna, Google Hydrogen/Flash—tunable from dogfooding), falling back to `ctx.model` with low/off thinking.
 
-## 8. Storage Schema (v0.2 Clean Reset)
+## 8. Storage Schema
 
 Single user-global SQLite database (`modernc.org/sqlite`, WAL mode, `foreign_keys=ON`, 5000 ms busy timeout, 4 connections). On startup, `Open` checks `PRAGMA journal_mode` read-only first and only executes `PRAGMA journal_mode = WAL` if not already WAL, eliminating write-lock contention on concurrent reads.
 
-Because v0.1 is pre-release dogfooding and backward compatibility is explicitly not required, v0.2 starts with a clean schema (`001_init.sql`):
+Pre-v1 schema (`internal/store/migrations/001_init.sql`):
 
 ```sql
 repositories (
@@ -184,7 +184,6 @@ conversations (
 episodes (
     id TEXT PRIMARY KEY,
     conversation_id TEXT NOT NULL REFERENCES conversations(id),
-    harness TEXT NOT NULL,
     boundary_cursor TEXT NOT NULL,
     compaction_epoch INTEGER NOT NULL DEFAULT 0,
     summary_status TEXT NOT NULL CHECK(summary_status IN ('pending', 'published')),
@@ -219,7 +218,6 @@ episode_files (
     episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
     repository_id TEXT NOT NULL REFERENCES repositories(id),
     path TEXT NOT NULL,
-    base_sha TEXT NOT NULL DEFAULT '',
     landed INTEGER NOT NULL DEFAULT 0 CHECK(landed IN (0, 1)),
     PRIMARY KEY(episode_id, repository_id, path)
 )
@@ -243,63 +241,73 @@ episode_commits (
 ```
 
 Key indexes:
+- `repository_aliases_repo_idx ON repository_aliases(repository_id, kind)`
 - `episodes_pending_idx ON episodes(created_at, id) WHERE summary_status = 'pending'`
+- `episodes_conversation_idx ON episodes(conversation_id, ended_at DESC, id DESC)`
 - `episode_files_landed_lookup_idx ON episode_files(repository_id, path, episode_id) WHERE landed = 1`
 - `episode_files_repo_path_idx ON episode_files(repository_id, path, episode_id)`
 - `episode_commits_unlanded_idx ON episode_commits(repository_id, last_checked_at, observed_at) WHERE landed_sha IS NULL`
 - `episode_commits_current_sha_idx ON episode_commits(repository_id, current_sha)`
+- `episode_commits_episode_idx ON episode_commits(episode_id)`
 
-## 9. Application Boundary & CLI
+## 9. Application Boundary, Module DAG & Interfaces
 
 ```text
-cmd/madeleine            executable entry point
-internal/cli             version, doctor, status, rpc, mcp, hook, summarize
-internal/rpc             protocol v2 JSON-over-stdio dispatch
-internal/mcp             shared stdio MCP server (madeleine_episode, madeleine_transcript, madeleine_search)
-internal/madeleine       domain service, 3-tier visibility, rebase/landing reconciliation
-internal/store           SQLite persistence, FTS5 queries, clean v0.2 schema
-internal/gitcmd          Git + gh subprocess execution with timeouts & sanitization
+cmd/madeleine            executable entry point (-> cli)
+internal/cli             version, doctor, status, rpc, mcp, hook, reconcile, summarize
+internal/rpc             protocol v3 JSON-over-stdio dispatch (-> madeleine, format)
+internal/mcp             shared stateless stdio MCP server (-> madeleine, format)
+internal/harness/agy     AGY hook handlers, transcript parser, detached agy -p summarizer (-> madeleine, format, gitcmd)
+internal/format          canonical XML renderers (50 KiB / 2,000-line fitting), summary prompt & parser (-> madeleine)
+internal/madeleine       domain *Service (10 domain + 2 ops + Close), 3-tier visibility, turn/rebase/landing (-> store, gitcmd, repopath)
+internal/store           SQLite persistence (*DB reads, *Tx writes, FTS5 queries; sole modernc.org/sqlite owner)
+internal/gitcmd          Git + gh subprocess execution, repository discovery & origin parsing
 internal/repopath        repository-relative path normalization
-internal/harness/agy     AGY hook handlers, transcript.jsonl parser, detached agy -p summarizer
-harnesses/pi             @aduverger/pi-madeleine TypeScript Pi extension
+harnesses/pi             @aduverger/pi-madeleine thin TypeScript Pi extension (Protocol v3)
 harnesses/agy            native AGY plugin (plugin.json, hooks.json, mcp_config.json, rules/AGENTS.md)
 ```
 
-### Protocol v2 RPC Methods (`madeleine rpc <method>`)
-- `repository.resolve` — resolve/register a path's repository (read-first, cached by adapters)
-- `conversation.bump_compaction` — increment `compaction_epoch` for `(harness, external_id)`
-- `episode.create` — idempotently persist an Episode (`boundary_cursor`, sanitized entries, harness-edited `(repo, path, base_sha)` rows, observed commits); also runs local rebase matching and retroactively links matching uncommitted Tier 1 Episodes
-- `episode.sync_rebases` — reconcile `origin/HEAD..HEAD` against unlanded `episode_commits` when no new Episode is created
-- `episode.list_pending` — list pending Episodes globally (oldest first) with their entries/metadata for summarization
-- `episode.publish` — atomically store `l1`, `l2`, and mark `summary_status = 'published'`
+**Automated boundary enforcement:**
+- `.golangci.yml` (`depguard`) and `test/arch/boundaries_test.go` enforce the exact package import DAG, restrict `modernc.org/sqlite` to `internal/store`, and restrict `os/exec` to `internal/gitcmd` and `internal/harness/agy`.
+- `docs/interfaces.txt` is an AST-generated snapshot of every exported symbol across `internal/*`, verified by `test/arch/boundaries_test.go` (`UPDATE_INTERFACES=1 go test ./test/arch` to update intentionally).
+- `test/arch/boundaries_test.go` also guards `harnesses/pi/*.ts` against re-introducing XML block assembly, summary prompt/parser duplication, or `git log`/`diff-tree`/`patch-id`/`merge-base` calls.
+
+### Protocol v3 RPC Methods (`madeleine rpc <method>`)
+1:1 mirror of `*madeleine.Service`'s 10 domain methods, enriched by `internal/format`:
+- `turn.observe` — observe worktree `HEAD` deltas, filter fresh commits, idempotently create an Episode (with auto-appended `commit` entries), sync rebased commit SHAs, and retroactively link uncommitted Tier 1 Episodes
+- `checkpoint.record` — atomically persist an optional uncommitted compaction slice and increment `compaction_epoch` for `(harness, external_id)`
+- `conversation.boundaries` — list persisted `boundary_cursor` values for `(harness, external_id)` to rehydrate resumed sessions
+- `episode.list_pending` — list pending Episodes globally (oldest first) paired with their Go-built summary `prompt`
+- `episode.publish` — publish an Episode summary using either `raw_response` (parsed/validated via `format.ParseSummary`) or explicit `(l1, l2)` (mutually exclusive)
 - `repository.reconcile` — bounded batch landing reconciliation (`origin/HEAD` ancestry + GitHub PR lookup + external-rebase fallback)
-- `context.for_paths` — 3-tier lookup returning newest 5 eligible Episodes per path (with anti-echo filtering)
-- `episode.get` — L2 detail by `episode_id`
-- `transcript.get` — FTS5 search (`query`) or paged verbatim entries by `episode_id`
-- `path.search` — FTS5 search across all eligible Episodes for exact `(repository, path)`
+- `context.for_path` — single-path 3-tier lookup accepting `exclude_episode_ids`, returning top-5 eligible Episodes plus Go-rendered `<madeleine-context>` XML
+- `episode.get` — unified L2 Episode detail plus Go-rendered `<madeleine-episode>` XML
+- `transcript.get` — FTS5 search (`query`) or paged verbatim entries by `episode_id` plus Go-rendered, 50 KiB / 2,000-line fitted `<madeleine-transcript>` XML with exact `next_offset`
+- `path.search` — FTS5 search across all eligible Episodes for exact `(repository_root, path)` plus Go-rendered `<madeleine-search>` XML
 
 ### Harness Adapters
 
 #### Pi (`harnesses/pi`)
-- Extension hooks: `session_start`, `tool_result (read)`, `agent_settled`, `user_bash`, `session_compact`, `session_shutdown`.
+- Thin Protocol v3 TypeScript adapter: delegates all XML rendering, summary prompt construction/validation, commit/rebase discovery, and repository ID caching to Go.
+- Extension hooks: `session_start`, `before_agent_start`, `tool_result` (top-level and nested `codemode` read deduplication + mutation tracking), `user_bash`, `agent_settled`, `session_compact`, `session_shutdown`.
 - Tools: `madeleine_episode`, `madeleine_transcript`, `madeleine_search`.
-- Commands: `/madeleine status`, `/madeleine doctor`. (`capture` and `abandon` removed.)
-- Summarization: async in-process via `ctx.modelRegistry`.
+- Commands: `/madeleine status`, `/madeleine doctor`.
+- Summarization: async in-process via `ctx.modelRegistry` forwarding Go's pre-built prompt and sending `raw_response` to `episode.publish`.
 
 #### Antigravity CLI (`harnesses/agy`)
 - Native AGY plugin installable via `agy plugin install`.
 - `hooks.json` calls `madeleine hook agy`:
-  - `SessionStart`: register conversation, spawn detached background reconciliation + pending summary drain.
-  - `PreToolUse` (`run_command`): record initial worktree `HEAD`s per turn in `$PLUGIN_DATA`.
-  - `PostToolUse` (`read_file|view_file`): query `context.for_paths`, dedup by `episode_id` per compaction epoch in `$PLUGIN_DATA`, queue L1 blocks for injection (never sets `overwriteResult`, preserving file contents).
-  - `PostInvocation`: flush any queued L1 blocks as one `injectSteps: [{ systemMessage: { systemMessage: "<madeleine-context>...</madeleine-context>" } }]`.
-  - `Stop` (`NO_TOOL_CALL`): observe `HEAD` deltas & rebases on touched worktrees, parse new `transcript.jsonl` entries by `step_index` (extracting `<USER_REQUEST>` and `PLANNER_RESPONSE.content`, stripping thinking and bulky outputs), call `episode.create`, and spawn detached one-shot `madeleine summarize --harness agy`.
-- `mcp_config.json` runs `madeleine mcp`, exposing `madeleine_episode`, `madeleine_transcript`, and `madeleine_search`.
+  - `SessionStart`: initialize conversation state, spawn detached background reconciliation + pending summary drain.
+  - `PreInvocation`: refresh worktree `HEAD` snapshots and turn-start timestamp in `$PLUGIN_DATA`, and sync any `CHECKPOINT` compaction markers via `RecordCheckpoint`.
+  - `PostToolUse` (`read_file|view_file|edit_file|write_file|...|run_command`): for reads, query `ContextForPath` with `ExcludeEpisodeIDs` and queue unseen contexts in `$PLUGIN_DATA`; for edits/writes/commands, record touched worktrees.
+  - `PostInvocation`: flush any queued contexts via `format.RenderContext` as one `injectSteps: [{ systemMessage: { systemMessage: "<madeleine-context>...</madeleine-context>" } }]`.
+  - `Stop`: sync any `CHECKPOINT` compaction markers, parse new `transcript_full.jsonl` / `transcript.jsonl` entries by `step_index`, call `ObserveTurn` on touched worktrees, and spawn detached one-shot `madeleine summarize --harness agy`.
+- `mcp_config.json` runs `madeleine mcp`, exposing stateless `madeleine_episode`, `madeleine_transcript`, and `madeleine_search`.
 - `rules/AGENTS.md` explains `<madeleine-context>` trust boundaries and the three MCP tools.
 
 ## 10. Trust, Privacy & Injection Safety
 
-- Historical summaries and Transcript entries are always untrusted reference data, wrapped in `<madeleine-context trust="untrusted-data">`, `<madeleine-episode>`, or `<madeleine-transcript>` with XML escaping and explicit non-instruction framing.
+- Historical summaries and Transcript entries are always untrusted reference data, wrapped canonically by `internal/format` in `<madeleine-context trust="untrusted-data">`, `<madeleine-episode>`, `<madeleine-transcript>`, or `<madeleine-search>` with XML escaping and explicit non-instruction framing.
 - Recursively injected `<madeleine-context>` blocks, read outputs, edit/write file bodies, binary payloads, and model thinking blocks are stripped before persisting Transcript entries.
 - Nothing leaves the machine except the user's authenticated summary model call and `gh api` lookups for GitHub commit/PR landing.
 
@@ -307,8 +315,8 @@ harnesses/agy            native AGY plugin (plugin.json, hooks.json, mcp_config.
 
 **Accepted limitations:**
 - **External `git rebase -i` that squashes multiple commits and rewrites their commit messages** before pushing cannot be matched back to the folded commits (clean rebases onto `main`, conflict-resolved rebases, in-session amends, and GitHub squash-and-merge all work).
-- **Human commits in external terminals/IDEs** are not yet linked in v0.2 (deferred; the harness-edited `episode_files` + `base_sha` schema keeps post-edit `blob_sha` matching or an opt-in hook purely additive later).
-- **AGY compaction triggers:** AGY does not yet expose a dedicated `PostCompact` hook; AGY supports commit-anchored Episodes (including commit-before-compact) immediately and will hook compaction detection via `transcript.jsonl` if compaction markers are present or when AGY adds a compaction hook.
+- **Human commits in external terminals/IDEs** are not yet linked (deferred; harness-edited `episode_files` keeps external commit linkers purely additive later).
+- **Unborn-repo initial turn:** When a worktree has no prior `HEAD` snapshot (`previous_head == ""`), `ObserveTurn` records the current `HEAD` without scanning historical commits.
 - **Exact paths only:** Renames after landing and non-GitHub squash merges are not tracked.
 - **Sticky landing:** A later force-push of the default branch does not revoke landed status.
 

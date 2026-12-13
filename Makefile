@@ -5,7 +5,7 @@ NPM_TAG ?= latest
 
 .PHONY: fmt fmt-check lint test vet build check pack-check release
 
-GO_TEST_PACKAGES := ./cmd/... ./internal/... ./test/e2e
+GO_TEST_PACKAGES := ./cmd/... ./internal/... ./test/...
 GO_BUILD_PACKAGES := ./cmd/... ./internal/...
 
 fmt:
