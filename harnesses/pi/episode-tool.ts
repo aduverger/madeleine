@@ -1,11 +1,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-import { renderEpisode } from "./render.ts";
-import { AdapterError, type EpisodeDetail } from "./rpc.ts";
+import { AdapterError, type RenderedEpisode } from "./rpc.ts";
 
 interface EpisodeClient {
-  getEpisode(episodeID: string, signal?: AbortSignal): Promise<EpisodeDetail>;
+  getEpisode(episodeID: string, signal?: AbortSignal): Promise<RenderedEpisode>;
 }
 
 export function registerEpisodeTool(
@@ -29,10 +28,10 @@ export function registerEpisodeTool(
         throw new Error("Madeleine is unavailable for this session.");
       }
       try {
-        const episode = await client.getEpisode(params.episode_id, signal);
+        const res = await client.getEpisode(params.episode_id, signal);
         return {
-          content: [{ type: "text" as const, text: renderEpisode(episode) }],
-          details: { episode_id: episode.episode_id, summary_status: episode.summary_status },
+          content: [{ type: "text" as const, text: res.rendered }],
+          details: { episode_id: res.episode.id, summary_status: res.episode.summary_status },
         };
       } catch (error) {
         throw new Error(toolErrorMessage(error));

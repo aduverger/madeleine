@@ -14,25 +14,24 @@ const (
 	maxReconcileBatch     = 100
 )
 
-func (s *Service) ReconcileRepository(ctx context.Context, request ReconcileRepositoryRequest) (ReconcileResult, error) {
-	if strings.TrimSpace(request.RepositoryRoot) == "" {
+func (s *Service) ReconcileRepository(ctx context.Context, repositoryRoot string, batchLimit int) (ReconcileResult, error) {
+	if strings.TrimSpace(repositoryRoot) == "" {
 		return ReconcileResult{}, wrapError("reconcile repository", "", ErrInvalidState)
 	}
 
-	repo, err := s.ResolveRepository(ctx, request.RepositoryRoot)
+	repo, err := s.discoverAndEnsureRepository(ctx, repositoryRoot)
 	if err != nil {
 		return ReconcileResult{}, err
 	}
 
-	originRef, defaultBranch, originErr := gitcmd.OriginDefaultRef(ctx, repo.WorktreeRoot)
+	originRef, defaultBranch, originErr := gitcmd.OriginDefaultRef(ctx, repo.worktreeRoot)
 	if originErr != nil {
 		originRef = ""
 	}
 	if originRef == "" {
-		return ReconcileResult{RepositoryID: repo.ID}, nil
+		return ReconcileResult{}, nil
 	}
 
-	batchLimit := request.BatchLimit
 	if batchLimit <= 0 {
 		batchLimit = defaultReconcileBatch
 	}
@@ -40,15 +39,15 @@ func (s *Service) ReconcileRepository(ctx context.Context, request ReconcileRepo
 		batchLimit = maxReconcileBatch
 	}
 
-	commits, err := s.database.ListUnlandedCommitsBatch(ctx, string(repo.ID), batchLimit)
+	commits, err := s.database.ListUnlandedCommitsBatch(ctx, repo.id, batchLimit)
 	if err != nil {
-		return ReconcileResult{}, wrapError("reconcile repository", request.RepositoryRoot, err)
+		return ReconcileResult{}, wrapError("reconcile repository", repositoryRoot, err)
 	}
 	if len(commits) == 0 {
-		return ReconcileResult{RepositoryID: repo.ID}, nil
+		return ReconcileResult{}, nil
 	}
 
-	owner, ghRepo, isGitHub := gitcmd.OriginGitHubRepo(repo.Origin)
+	owner, ghRepo, isGitHub := gitcmd.OriginGitHubRepo(repo.origin)
 	changedPathsCache := make(map[string][]string)
 	ancestorCache := make(map[string]bool)
 	isAncestorCached := func(sha string) bool {
@@ -58,7 +57,7 @@ func (s *Service) ReconcileRepository(ctx context.Context, request ReconcileRepo
 		if res, ok := ancestorCache[sha]; ok {
 			return res
 		}
-		res, ancErr := gitcmd.IsAncestor(ctx, repo.WorktreeRoot, sha, originRef)
+		res, ancErr := gitcmd.IsAncestor(ctx, repo.worktreeRoot, sha, originRef)
 		if ancErr != nil {
 			return false
 		}
@@ -73,7 +72,7 @@ func (s *Service) ReconcileRepository(ctx context.Context, request ReconcileRepo
 	for _, commit := range commits {
 		checked++
 		landedSHA := findLandedSHA(
-			ctx, repo.WorktreeRoot, defaultBranch,
+			ctx, repo.worktreeRoot, defaultBranch,
 			owner, ghRepo, isGitHub, commit, isAncestorCached,
 		)
 
@@ -81,7 +80,7 @@ func (s *Service) ReconcileRepository(ctx context.Context, request ReconcileRepo
 			changedPaths, cached := changedPathsCache[landedSHA]
 			if !cached {
 				var diffErr error
-				changedPaths, diffErr = gitcmd.ChangedPaths(ctx, repo.WorktreeRoot, landedSHA)
+				changedPaths, diffErr = gitcmd.ChangedPaths(ctx, repo.worktreeRoot, landedSHA)
 				if diffErr != nil {
 					// Fail open: keep unlanded and retry on next reconciliation.
 					_ = s.markCommitChecked(ctx, commit.ID, now)
@@ -96,21 +95,20 @@ func (s *Service) ReconcileRepository(ctx context.Context, request ReconcileRepo
 					landedSHA, changedPaths, now,
 				)
 			}); err != nil {
-				return ReconcileResult{}, wrapError("reconcile repository", request.RepositoryRoot, err)
+				return ReconcileResult{}, wrapError("reconcile repository", repositoryRoot, err)
 			}
 			landed++
 			continue
 		}
 
 		if err := s.markCommitChecked(ctx, commit.ID, now); err != nil {
-			return ReconcileResult{}, wrapError("reconcile repository", request.RepositoryRoot, err)
+			return ReconcileResult{}, wrapError("reconcile repository", repositoryRoot, err)
 		}
 	}
 
 	return ReconcileResult{
-		RepositoryID: repo.ID,
-		Checked:      checked,
-		Landed:       landed,
+		Checked: checked,
+		Landed:  landed,
 	}, nil
 }
 

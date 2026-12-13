@@ -24,7 +24,6 @@ CREATE TABLE conversations (
 CREATE TABLE episodes (
     id TEXT PRIMARY KEY,
     conversation_id TEXT NOT NULL REFERENCES conversations(id),
-    harness TEXT NOT NULL,
     boundary_cursor TEXT NOT NULL,
     compaction_epoch INTEGER NOT NULL DEFAULT 0,
     summary_status TEXT NOT NULL CHECK(summary_status IN ('pending', 'published')),
@@ -76,7 +75,6 @@ CREATE TABLE episode_files (
     episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
     repository_id TEXT NOT NULL REFERENCES repositories(id),
     path TEXT NOT NULL,
-    base_sha TEXT NOT NULL DEFAULT '',
     landed INTEGER NOT NULL DEFAULT 0 CHECK(landed IN (0, 1)),
     PRIMARY KEY(episode_id, repository_id, path)
 );

@@ -22,41 +22,45 @@ func TestHookReadDeduplicatesAndInjectsOnPostInvocation(t *testing.T) {
 	pluginData := t.TempDir()
 	repo := initTestGitRepo(t)
 
+	writeTestFile(t, filepath.Join(repo, "init.txt"), "init\n")
+	baseSHA := gitCommitAll(t, repo, "init")
+
 	writeTestFile(t, filepath.Join(repo, "a.go"), "package main\n")
 	writeTestFile(t, filepath.Join(repo, "b.go"), "package main\n")
 	writeTestFile(t, filepath.Join(repo, "c.go"), "package main\n")
-	sha := gitCommitAll(t, repo, "add a b c")
+	gitCommitAll(t, repo, "add a b c")
 
 	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
 	if err != nil {
 		t.Fatalf("open service: %v", err)
 	}
-	created, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+	created, err := service.ObserveTurn(ctx, madeleine.ObserveTurnRequest{
 		ConversationKey: madeleine.ConversationKey{Harness: madeleine.HarnessPi, ExternalID: "pi-session-1"},
-		BoundaryCursor:  "pi-leaf-1",
-		StartedAt:       time.Now().UTC().Add(-time.Minute),
-		EndedAt:         time.Now().UTC(),
-		Entries: []madeleine.TranscriptEntry{
-			{Kind: madeleine.TranscriptEntryUser, Text: "Add retry helpers"},
-			{Kind: madeleine.TranscriptEntryAssistant, Text: "Added exponential backoff across a/b/c."},
-		},
-		Files: []madeleine.EpisodeFileInput{
-			{RepositoryRoot: repo, Path: filepath.Join(repo, "a.go")},
-			{RepositoryRoot: repo, Path: filepath.Join(repo, "b.go")},
-			{RepositoryRoot: repo, Path: filepath.Join(repo, "c.go")},
-		},
-		Commits: []madeleine.EpisodeCommitInput{
-			{RepositoryRoot: repo, SHA: sha, Branch: "main"},
+		Worktrees:       []madeleine.TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &madeleine.TurnSlice{
+			BoundaryCursor: "pi-leaf-1",
+			StartedAt:      time.Now().UTC().Add(-time.Minute),
+			EndedAt:        time.Now().UTC(),
+			Entries: []madeleine.TranscriptEntryInput{
+				{Kind: madeleine.TranscriptEntryUser, Text: "Add retry helpers"},
+				{Kind: madeleine.TranscriptEntryAssistant, Text: "Added exponential backoff across a/b/c."},
+			},
+			Files: []madeleine.EpisodeFileInput{
+				{RepositoryRoot: repo, Path: filepath.Join(repo, "a.go")},
+				{RepositoryRoot: repo, Path: filepath.Join(repo, "b.go")},
+				{RepositoryRoot: repo, Path: filepath.Join(repo, "c.go")},
+			},
 		},
 	})
 	if err != nil {
 		t.Fatalf("create pi episode: %v", err)
 	}
-	if _, err := service.PublishEpisodeSummary(ctx, madeleine.PublishEpisodeRequest{
-		EpisodeID: created.Episode.ID,
-		L1:        "Introduced shared retry helpers to prevent cascading timeouts.",
-		L2:        "Goal: avoid retry storms.\nDecisions: jittered backoff.",
-	}); err != nil {
+	if _, err := service.PublishEpisodeSummary(
+		ctx,
+		created.Episode.ID,
+		"Introduced shared retry helpers to prevent cascading timeouts.",
+		"Goal: avoid retry storms.\nDecisions: jittered backoff.",
+	); err != nil {
 		t.Fatalf("publish episode: %v", err)
 	}
 	_ = service.Close()
@@ -72,11 +76,11 @@ func TestHookReadDeduplicatesAndInjectsOnPostInvocation(t *testing.T) {
 
 	// Read 3 files touched by the SAME Pi Episode (also verifies Pi -> AGY cross-harness recall).
 	for _, name := range []string{"a.go", "b.go", "c.go"} {
-		resp := invokeHookJSON(t, HookPayload{
+		resp := invokeHookJSON(t, hookPayload{
 			HookEventName:  "PostToolUse",
 			ConversationID: "agy-conv-1",
 			CWD:            repo,
-			ToolCall: &HookToolCall{
+			ToolCall: &hookToolCall{
 				Name: "read_file",
 				Args: map[string]json.RawMessage{
 					"Path": mustJSON(t, filepath.Join(repo, name)),
@@ -92,7 +96,7 @@ func TestHookReadDeduplicatesAndInjectsOnPostInvocation(t *testing.T) {
 	}
 
 	// PostInvocation should emit ONE deduped systemMessage containing the Episode's L1 once.
-	postInv := invokeHookJSON(t, HookPayload{
+	postInv := invokeHookJSON(t, hookPayload{
 		HookEventName:  "PostInvocation",
 		ConversationID: "agy-conv-1",
 		CWD:            repo,
@@ -116,7 +120,7 @@ func TestHookReadDeduplicatesAndInjectsOnPostInvocation(t *testing.T) {
 	}
 
 	// Subsequent PostInvocation emits {} because the queue is drained.
-	second := invokeHookJSON(t, HookPayload{
+	second := invokeHookJSON(t, hookPayload{
 		HookEventName:  "PostInvocation",
 		ConversationID: "agy-conv-1",
 		CWD:            repo,
@@ -136,7 +140,7 @@ func TestHookSummarizingEnvShortCircuits(t *testing.T) {
 	spawnCalled := false
 	t.Setenv("MADELEINE_SUMMARIZING", "1")
 
-	resp := invokeHookJSON(t, HookPayload{
+	resp := invokeHookJSON(t, hookPayload{
 		HookEventName:  "SessionStart",
 		ConversationID: "agy-conv-recursive",
 		CWD:            home,
@@ -162,49 +166,52 @@ func TestHookConcurrentReadsInjectCombinedContextAndHydrateResume(t *testing.T) 
 	pluginData := t.TempDir()
 	repo := initTestGitRepo(t)
 
+	writeTestFile(t, filepath.Join(repo, "init.txt"), "init\n")
+	baseSHA := gitCommitAll(t, repo, "init")
+
 	file1 := filepath.Join(repo, "alpha.go")
 	file2 := filepath.Join(repo, "beta.go")
 	writeTestFile(t, file1, "package main\n")
 	sha1 := gitCommitAll(t, repo, "add alpha")
 	writeTestFile(t, file2, "package main\n")
-	sha2 := gitCommitAll(t, repo, "add beta")
+	gitCommitAll(t, repo, "add beta")
 
 	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
 	if err != nil {
 		t.Fatalf("open service: %v", err)
 	}
-	ep1, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+	ep1, err := service.ObserveTurn(ctx, madeleine.ObserveTurnRequest{
 		ConversationKey: madeleine.ConversationKey{Harness: madeleine.HarnessAGY, ExternalID: "prior-conv"},
-		BoundaryCursor:  "step:5",
-		StartedAt:       time.Now().UTC().Add(-2 * time.Minute),
-		EndedAt:         time.Now().UTC().Add(-time.Minute),
-		Entries:         []madeleine.TranscriptEntry{{Kind: madeleine.TranscriptEntryUser, Text: "Add alpha"}},
-		Files:           []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: file1}},
-		Commits:         []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha1}},
+		Worktrees:       []madeleine.TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &madeleine.TurnSlice{
+			BoundaryCursor: "step:5",
+			StartedAt:      time.Now().UTC().Add(-2 * time.Minute),
+			EndedAt:        time.Now().UTC().Add(-time.Minute),
+			Entries:        []madeleine.TranscriptEntryInput{{Kind: madeleine.TranscriptEntryUser, Text: "Add alpha"}},
+			Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: file1}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("create ep1: %v", err)
 	}
-	ep2, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+	ep2, err := service.ObserveTurn(ctx, madeleine.ObserveTurnRequest{
 		ConversationKey: madeleine.ConversationKey{Harness: madeleine.HarnessAGY, ExternalID: "prior-conv"},
-		BoundaryCursor:  "step:12",
-		StartedAt:       time.Now().UTC().Add(-time.Minute),
-		EndedAt:         time.Now().UTC(),
-		Entries:         []madeleine.TranscriptEntry{{Kind: madeleine.TranscriptEntryUser, Text: "Add beta"}},
-		Files:           []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: file2}},
-		Commits:         []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha2}},
+		Worktrees:       []madeleine.TurnWorktree{{RepositoryRoot: repo, PreviousHead: sha1}},
+		Slice: &madeleine.TurnSlice{
+			BoundaryCursor: "step:12",
+			StartedAt:      time.Now().UTC().Add(-time.Minute),
+			EndedAt:        time.Now().UTC(),
+			Entries:        []madeleine.TranscriptEntryInput{{Kind: madeleine.TranscriptEntryUser, Text: "Add beta"}},
+			Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: file2}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("create ep2: %v", err)
 	}
-	if _, err := service.PublishEpisodeSummary(ctx, madeleine.PublishEpisodeRequest{
-		EpisodeID: ep1.Episode.ID, L1: "Alpha rationale.", L2: "Alpha brief.",
-	}); err != nil {
+	if _, err := service.PublishEpisodeSummary(ctx, ep1.Episode.ID, "Alpha rationale.", "Alpha brief."); err != nil {
 		t.Fatalf("publish ep1: %v", err)
 	}
-	if _, err := service.PublishEpisodeSummary(ctx, madeleine.PublishEpisodeRequest{
-		EpisodeID: ep2.Episode.ID, L1: "Beta rationale.", L2: "Beta brief.",
-	}); err != nil {
+	if _, err := service.PublishEpisodeSummary(ctx, ep2.Episode.ID, "Beta rationale.", "Beta brief."); err != nil {
 		t.Fatalf("publish ep2: %v", err)
 	}
 	_ = service.Close()
@@ -221,11 +228,11 @@ func TestHookConcurrentReadsInjectCombinedContextAndHydrateResume(t *testing.T) 
 		wg.Add(1)
 		go func(p string) {
 			defer wg.Done()
-			invokeHookJSON(t, HookPayload{
+			invokeHookJSON(t, hookPayload{
 				HookEventName:  "PostToolUse",
 				ConversationID: "agy-parallel-reader",
 				CWD:            repo,
-				ToolCall: &HookToolCall{
+				ToolCall: &hookToolCall{
 					Name: "read_file",
 					Args: map[string]json.RawMessage{"Path": mustJSON(t, p)},
 				},
@@ -234,7 +241,7 @@ func TestHookConcurrentReadsInjectCombinedContextAndHydrateResume(t *testing.T) 
 	}
 	wg.Wait()
 
-	postInv := invokeHookJSON(t, HookPayload{
+	postInv := invokeHookJSON(t, hookPayload{
 		HookEventName:  "PostInvocation",
 		ConversationID: "agy-parallel-reader",
 		CWD:            repo,
@@ -250,7 +257,7 @@ func TestHookConcurrentReadsInjectCombinedContextAndHydrateResume(t *testing.T) 
 	resumeTranscript := filepath.Join(t.TempDir(), "resume_transcript.jsonl")
 	writeTestFile(t, resumeTranscript, `{"step_index":20,"type":"CHECKPOINT","created_at":"2026-12-07T10:00:00Z","content":"# Resuming from a compaction"}`+"\n")
 	freshPluginData := t.TempDir()
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "SessionStart",
 		ConversationID: "prior-conv",
 		CWD:            repo,
@@ -264,7 +271,7 @@ func TestHookConcurrentReadsInjectCombinedContextAndHydrateResume(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read hydrated state: %v", err)
 	}
-	var hydrated ConversationState
+	var hydrated conversationState
 	if err := json.Unmarshal(rawState, &hydrated); err != nil {
 		t.Fatalf("decode hydrated state: %v", err)
 	}
@@ -291,7 +298,7 @@ func TestHookStopCapturesAmendAndErrorTermination(t *testing.T) {
 	}
 
 	// Turn 1: create an Episode with an old AuthorDate (>1h ago) and terminate with ERROR after committing.
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "PreInvocation",
 		ConversationID: "agy-amend-err",
 		CWD:            repo,
@@ -321,7 +328,7 @@ func TestHookStopCapturesAmendAndErrorTermination(t *testing.T) {
 	}
 	writeTestFile(t, transcriptPath, strings.Join(turn1Lines, "\n")+"\n")
 
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:     "Stop",
 		ConversationID:    "agy-amend-err",
 		CWD:               repo,
@@ -330,7 +337,7 @@ func TestHookStopCapturesAmendAndErrorTermination(t *testing.T) {
 	}, opts)
 
 	// Turn 2: edit b.go and run git commit --amend --no-edit (AuthorDate remains 2h old; CommitterDate is now).
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "PreInvocation",
 		ConversationID: "agy-amend-err",
 		CWD:            repo,
@@ -353,7 +360,7 @@ func TestHookStopCapturesAmendAndErrorTermination(t *testing.T) {
 	)
 	writeTestFile(t, transcriptPath, strings.Join(turn2Lines, "\n")+"\n")
 
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:     "Stop",
 		ConversationID:    "agy-amend-err",
 		CWD:               repo,
@@ -367,7 +374,7 @@ func TestHookStopCapturesAmendAndErrorTermination(t *testing.T) {
 	}
 	defer service.Close()
 
-	pending, err := service.ListPendingEpisodes(ctx, madeleine.ListPendingRequest{Limit: 10})
+	pending, err := service.ListPendingEpisodes(ctx, 10)
 	if err != nil {
 		t.Fatalf("list pending: %v", err)
 	}
@@ -414,7 +421,7 @@ func TestHookStopCreatesEpisodeTracksRebaseAndSharesWithPi(t *testing.T) {
 		},
 	}
 
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "SessionStart",
 		ConversationID: "agy-conv-2",
 		CWD:            repo,
@@ -422,7 +429,7 @@ func TestHookStopCreatesEpisodeTracksRebaseAndSharesWithPi(t *testing.T) {
 		TranscriptPath: transcriptPath,
 	}, opts)
 
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "PreInvocation",
 		ConversationID: "agy-conv-2",
 		CWD:            repo,
@@ -433,24 +440,24 @@ func TestHookStopCreatesEpisodeTracksRebaseAndSharesWithPi(t *testing.T) {
 	// Simulate editing app.go and committing on feature branch.
 	appPath := filepath.Join(repo, "app.go")
 	writeTestFile(t, appPath, "package main\nfunc retry() {}\n")
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "PostToolUse",
 		ConversationID: "agy-conv-2",
 		CWD:            repo,
 		TranscriptPath: transcriptPath,
-		ToolCall: &HookToolCall{
+		ToolCall: &hookToolCall{
 			Name: "write_file",
 			Args: map[string]json.RawMessage{"Path": mustJSON(t, appPath)},
 		},
 	}, opts)
 
 	origSHA := gitCommitAll(t, repo, "add retry helper")
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "PostToolUse",
 		ConversationID: "agy-conv-2",
 		CWD:            repo,
 		TranscriptPath: transcriptPath,
-		ToolCall: &HookToolCall{
+		ToolCall: &hookToolCall{
 			Name: "run_command",
 			Args: map[string]json.RawMessage{"CommandLine": mustJSON(t, "git commit -m 'add retry helper'")},
 		},
@@ -463,7 +470,7 @@ func TestHookStopCreatesEpisodeTracksRebaseAndSharesWithPi(t *testing.T) {
 	}
 	writeTestFile(t, transcriptPath, strings.Join(transcriptLines, "\n")+"\n")
 
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:     "Stop",
 		ConversationID:    "agy-conv-2",
 		CWD:               repo,
@@ -477,7 +484,7 @@ func TestHookStopCreatesEpisodeTracksRebaseAndSharesWithPi(t *testing.T) {
 	}
 	defer service.Close()
 
-	pending, err := service.ListPendingEpisodes(ctx, madeleine.ListPendingRequest{Limit: 10})
+	pending, err := service.ListPendingEpisodes(ctx, 10)
 	if err != nil {
 		t.Fatalf("list pending: %v", err)
 	}
@@ -494,16 +501,16 @@ func TestHookStopCreatesEpisodeTracksRebaseAndSharesWithPi(t *testing.T) {
 
 	// Verify AGY -> Pi cross-harness recall against the same SQLite DB.
 	piKey := madeleine.ConversationKey{Harness: madeleine.HarnessPi, ExternalID: "pi-reader-1"}
-	contexts, err := service.ContextForPaths(ctx, madeleine.ContextRequest{
+	fc, err := service.ContextForPath(ctx, madeleine.ContextRequest{
 		RepositoryRoot:  repo,
-		Paths:           []string{appPath},
+		Path:            appPath,
 		ConversationKey: &piKey,
 	})
 	if err != nil {
-		t.Fatalf("Pi ContextForPaths failed: %v", err)
+		t.Fatalf("Pi ContextForPath failed: %v", err)
 	}
-	if len(contexts) != 1 || len(contexts[0].Episodes) != 1 || contexts[0].Episodes[0].EpisodeID != epID {
-		t.Fatalf("Pi did not see AGY episode: %+v", contexts)
+	if len(fc.Episodes) != 1 || fc.Episodes[0].EpisodeID != epID {
+		t.Fatalf("Pi did not see AGY episode: %+v", fc)
 	}
 
 	// Advance origin/main from another clone and rebase feat/retry onto origin/main.
@@ -518,7 +525,7 @@ func TestHookStopCreatesEpisodeTracksRebaseAndSharesWithPi(t *testing.T) {
 	runGit(t, repo, "fetch", "origin")
 
 	// Start turn 2, run git rebase origin/main, then Stop.
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "PreInvocation",
 		ConversationID: "agy-conv-2",
 		CWD:            repo,
@@ -530,17 +537,17 @@ func TestHookStopCreatesEpisodeTracksRebaseAndSharesWithPi(t *testing.T) {
 	if err != nil || rebasedSHA == origSHA {
 		t.Fatalf("expected new rebased SHA (orig=%s, rebased=%s, err=%v)", origSHA, rebasedSHA, err)
 	}
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "PostToolUse",
 		ConversationID: "agy-conv-2",
 		CWD:            repo,
 		TranscriptPath: transcriptPath,
-		ToolCall: &HookToolCall{
+		ToolCall: &hookToolCall{
 			Name: "run_command",
 			Args: map[string]json.RawMessage{"CommandLine": mustJSON(t, "git rebase origin/main")},
 		},
 	}, opts)
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:     "Stop",
 		ConversationID:    "agy-conv-2",
 		CWD:               repo,
@@ -549,7 +556,7 @@ func TestHookStopCreatesEpisodeTracksRebaseAndSharesWithPi(t *testing.T) {
 	}, opts)
 
 	// Must NOT create a duplicate Episode, AND commit current_sha must be updated to rebasedSHA.
-	pendingAfter, err := service.ListPendingEpisodes(ctx, madeleine.ListPendingRequest{Limit: 10})
+	pendingAfter, err := service.ListPendingEpisodes(ctx, 10)
 	if err != nil {
 		t.Fatalf("list pending after rebase: %v", err)
 	}
@@ -561,12 +568,12 @@ func TestHookStopCreatesEpisodeTracksRebaseAndSharesWithPi(t *testing.T) {
 	}
 
 	// Verify episode is still visible on read after rebase!
-	afterRebaseCtx, err := service.ContextForPaths(ctx, madeleine.ContextRequest{
+	afterRebaseCtx, err := service.ContextForPath(ctx, madeleine.ContextRequest{
 		RepositoryRoot:  repo,
-		Paths:           []string{appPath},
+		Path:            appPath,
 		ConversationKey: &piKey,
 	})
-	if err != nil || len(afterRebaseCtx) != 1 || len(afterRebaseCtx[0].Episodes) != 1 {
+	if err != nil || len(afterRebaseCtx.Episodes) != 1 {
 		t.Fatalf("expected episode visible after rebase, got %+v (err=%v)", afterRebaseCtx, err)
 	}
 
@@ -599,7 +606,7 @@ func TestHookCompactionCreatesTier1AndResurfacesAfterCheckpoint(t *testing.T) {
 		SpawnDetached: func(...string) {},
 	}
 
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "SessionStart",
 		ConversationID: "agy-conv-compact",
 		CWD:            repo,
@@ -615,7 +622,7 @@ func TestHookCompactionCreatesTier1AndResurfacesAfterCheckpoint(t *testing.T) {
 	}, "\n")+"\n")
 
 	// Next PreInvocation after /compact detects CHECKPOINT, persists Tier 1 Episode, and bumps epoch.
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "PreInvocation",
 		ConversationID: "agy-conv-compact",
 		CWD:            repo,
@@ -624,18 +631,18 @@ func TestHookCompactionCreatesTier1AndResurfacesAfterCheckpoint(t *testing.T) {
 	}, opts)
 
 	// Reading feature.go in the SAME conversation after compaction should inject the Tier 1 [session] Episode.
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "PostToolUse",
 		ConversationID: "agy-conv-compact",
 		CWD:            repo,
 		TranscriptPath: transcriptPath,
-		ToolCall: &HookToolCall{
+		ToolCall: &hookToolCall{
 			Name: "read_file",
 			Args: map[string]json.RawMessage{"Path": mustJSON(t, workFile)},
 		},
 	}, opts)
 
-	postInv := invokeHookJSON(t, HookPayload{
+	postInv := invokeHookJSON(t, hookPayload{
 		HookEventName:  "PostInvocation",
 		ConversationID: "agy-conv-compact",
 		CWD:            repo,
@@ -646,17 +653,17 @@ func TestHookCompactionCreatesTier1AndResurfacesAfterCheckpoint(t *testing.T) {
 
 	// Now commit feature.go without further edits; Stop should retroactively attach the commit to the Tier 1 Episode.
 	commitSHA := gitCommitAll(t, repo, "commit feature after compact")
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "PostToolUse",
 		ConversationID: "agy-conv-compact",
 		CWD:            repo,
 		TranscriptPath: transcriptPath,
-		ToolCall: &HookToolCall{
+		ToolCall: &hookToolCall{
 			Name: "run_command",
 			Args: map[string]json.RawMessage{"CommandLine": mustJSON(t, "git commit")},
 		},
 	}, opts)
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:     "Stop",
 		ConversationID:    "agy-conv-compact",
 		CWD:               repo,
@@ -670,7 +677,7 @@ func TestHookCompactionCreatesTier1AndResurfacesAfterCheckpoint(t *testing.T) {
 	}
 	defer service.Close()
 
-	pending, err := service.ListPendingEpisodes(ctx, madeleine.ListPendingRequest{Limit: 10})
+	pending, err := service.ListPendingEpisodes(ctx, 10)
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("pending = %+v, err = %v; want 1 episode", pending, err)
 	}
@@ -712,12 +719,12 @@ func TestHookMidSessionFirstEventHydratesWithoutBackfill(t *testing.T) {
 
 	// Simulate an already-open conversation whose first event omits TranscriptPath,
 	// followed by PreInvocation with TranscriptPath (no SessionStart fired).
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "PostInvocation",
 		ConversationID: "agy-conv-mid-session",
 		CWD:            repo,
 	}, opts)
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "PreInvocation",
 		ConversationID: "agy-conv-mid-session",
 		CWD:            repo,
@@ -731,7 +738,7 @@ func TestHookMidSessionFirstEventHydratesWithoutBackfill(t *testing.T) {
 	}
 	defer service.Close()
 
-	pending, err := service.ListPendingEpisodes(ctx, madeleine.ListPendingRequest{Limit: 10})
+	pending, err := service.ListPendingEpisodes(ctx, 10)
 	if err != nil {
 		t.Fatalf("list pending: %v", err)
 	}
@@ -747,7 +754,7 @@ func TestHookMidSessionFirstEventHydratesWithoutBackfill(t *testing.T) {
 	)
 	writeTestFile(t, transcriptPath, strings.Join(updatedLines, "\n")+"\n")
 
-	invokeHookJSON(t, HookPayload{
+	invokeHookJSON(t, hookPayload{
 		HookEventName:  "PreInvocation",
 		ConversationID: "agy-conv-mid-session",
 		CWD:            repo,
@@ -755,7 +762,7 @@ func TestHookMidSessionFirstEventHydratesWithoutBackfill(t *testing.T) {
 		TranscriptPath: transcriptPath,
 	}, opts)
 
-	pending, err = service.ListPendingEpisodes(ctx, madeleine.ListPendingRequest{Limit: 10})
+	pending, err = service.ListPendingEpisodes(ctx, 10)
 	if err != nil {
 		t.Fatalf("list pending after new compaction: %v", err)
 	}
@@ -784,11 +791,11 @@ func TestHookFailsOpenOnMalformedInputAndNonGitFiles(t *testing.T) {
 
 	nonGitFile := filepath.Join(t.TempDir(), "notes.txt")
 	writeTestFile(t, nonGitFile, "hello")
-	resp := invokeHookJSON(t, HookPayload{
+	resp := invokeHookJSON(t, hookPayload{
 		HookEventName:  "PostToolUse",
 		ConversationID: "agy-conv-nongit",
 		CWD:            filepath.Dir(nonGitFile),
-		ToolCall: &HookToolCall{
+		ToolCall: &hookToolCall{
 			Name: "read_file",
 			Args: map[string]json.RawMessage{"Path": mustJSON(t, nonGitFile)},
 		},
@@ -845,7 +852,7 @@ func TestPluginBundleFilesAreValid(t *testing.T) {
 	}
 }
 
-func invokeHookJSON(t *testing.T, payload HookPayload, opts HookOptions) string {
+func invokeHookJSON(t *testing.T, payload hookPayload, opts HookOptions) string {
 	t.Helper()
 	encoded, err := json.Marshal(payload)
 	if err != nil {

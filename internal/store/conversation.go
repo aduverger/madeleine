@@ -11,10 +11,6 @@ func (db *DB) FindConversation(ctx context.Context, harness, externalID string) 
 	return findConversation(ctx, db.db, harness, externalID)
 }
 
-func (tx *Tx) FindConversation(ctx context.Context, harness, externalID string) (ConversationRecord, bool, error) {
-	return findConversation(ctx, tx.tx, harness, externalID)
-}
-
 func (tx *Tx) UpsertConversation(
 	ctx context.Context,
 	newID, harness, externalID string,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"strconv"
 	"strings"
@@ -15,8 +16,6 @@ import (
 	"github.com/aduverger/madeleine/internal/madeleine"
 )
 
-const commitAuthorSkewTolerance = 5 * time.Second
-
 type HookOptions struct {
 	Home          string
 	PluginData    string
@@ -24,7 +23,7 @@ type HookOptions struct {
 	SpawnDetached func(args ...string)
 }
 
-type HookPayload struct {
+type hookPayload struct {
 	HookEventName      string        `json:"hookEventName"`
 	ConversationID     string        `json:"conversationId"`
 	RootConversationID string        `json:"rootConversationId"`
@@ -36,10 +35,10 @@ type HookPayload struct {
 	InvocationNum      int           `json:"invocationNum"`
 	Error              string        `json:"error"`
 	TerminationReason  string        `json:"terminationReason"`
-	ToolCall           *HookToolCall `json:"toolCall"`
+	ToolCall           *hookToolCall `json:"toolCall"`
 }
 
-type HookToolCall struct {
+type hookToolCall struct {
 	ID   string                     `json:"id"`
 	Name string                     `json:"name"`
 	Args map[string]json.RawMessage `json:"args"`
@@ -69,7 +68,7 @@ func RunHook(ctx context.Context, input io.Reader, output io.Writer, opts HookOp
 		return
 	}
 
-	var payload HookPayload
+	var payload hookPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		writeHookResponse(output, hookResponse{})
 		return
@@ -101,12 +100,12 @@ func RunHook(ctx context.Context, input io.Reader, output io.Writer, opts HookOp
 
 func handleHookEvent(
 	ctx context.Context,
-	payload HookPayload,
+	payload hookPayload,
 	home, stateDir string,
 	spawn func(args ...string),
 ) hookResponse {
 	var resp hookResponse
-	_ = withConversationState(stateDir, payload.ConversationID, func(state *ConversationState) error {
+	_ = withConversationState(stateDir, payload.ConversationID, func(state *conversationState) error {
 		if state.NeedsHydration && strings.TrimSpace(payload.TranscriptPath) != "" {
 			hydrateResumedState(ctx, payload, home, state)
 			state.NeedsHydration = false
@@ -130,8 +129,8 @@ func handleHookEvent(
 
 func handleSessionStart(
 	ctx context.Context,
-	payload HookPayload,
-	state *ConversationState,
+	payload hookPayload,
+	state *conversationState,
 	spawn func(args ...string),
 ) {
 	for _, root := range discoverPayloadWorktrees(payload) {
@@ -145,9 +144,9 @@ func handleSessionStart(
 
 func handlePreInvocation(
 	ctx context.Context,
-	payload HookPayload,
+	payload hookPayload,
 	home string,
-	state *ConversationState,
+	state *conversationState,
 	spawn func(args ...string),
 ) {
 	syncCompactions(ctx, payload, home, state, spawn)
@@ -167,9 +166,9 @@ func handlePreInvocation(
 
 func handlePostToolUse(
 	ctx context.Context,
-	payload HookPayload,
+	payload hookPayload,
 	home string,
-	state *ConversationState,
+	state *conversationState,
 	spawn func(args ...string),
 ) {
 	if payload.Error != "" || payload.ToolCall == nil {
@@ -206,9 +205,9 @@ func handlePostToolUse(
 
 func handleReadToolUse(
 	ctx context.Context,
-	payload HookPayload,
+	payload hookPayload,
 	home string,
-	state *ConversationState,
+	state *conversationState,
 	spawn func(args ...string),
 ) {
 	absPath := resolveToolTargetPath(extractPathArg(payload.ToolCall.Args), payload.CWD)
@@ -234,36 +233,23 @@ func handleReadToolUse(
 		Harness:    madeleine.HarnessAGY,
 		ExternalID: payload.ConversationID,
 	}
-	contexts, err := service.ContextForPaths(ctx, madeleine.ContextRequest{
-		RepositoryRoot:  root,
-		Paths:           []string{absPath},
-		ConversationKey: &convKey,
+	fc, err := service.ContextForPath(ctx, madeleine.ContextRequest{
+		RepositoryRoot:    root,
+		Path:              absPath,
+		ConversationKey:   &convKey,
+		ExcludeEpisodeIDs: excludedEpisodeIDs(state.InjectedEpisodeIDs),
 	})
-	if err != nil || len(contexts) == 0 {
+	if err != nil || len(fc.Episodes) == 0 {
 		return
 	}
 
-	fc := contexts[0]
-	unseen := make([]madeleine.EpisodeSummary, 0, len(fc.Episodes))
 	for _, ep := range fc.Episodes {
-		id := string(ep.EpisodeID)
-		if state.InjectedEpisodeIDs[id] {
-			continue
-		}
-		state.InjectedEpisodeIDs[id] = true
-		unseen = append(unseen, ep)
+		state.InjectedEpisodeIDs[string(ep.EpisodeID)] = true
 	}
-	if len(unseen) == 0 {
-		return
-	}
-
-	state.PendingInjections = append(state.PendingInjections, madeleine.FileContext{
-		Path:     fc.Path,
-		Episodes: unseen,
-	})
+	state.PendingInjections = append(state.PendingInjections, fc)
 }
 
-func handlePostInvocation(state *ConversationState) hookResponse {
+func handlePostInvocation(state *conversationState) hookResponse {
 	if len(state.PendingInjections) == 0 {
 		return hookResponse{}
 	}
@@ -285,9 +271,9 @@ func handlePostInvocation(state *ConversationState) hookResponse {
 
 func handleStop(
 	ctx context.Context,
-	payload HookPayload,
+	payload hookPayload,
 	home string,
-	state *ConversationState,
+	state *conversationState,
 	spawn func(args ...string),
 ) {
 	syncCompactions(ctx, payload, home, state, spawn)
@@ -302,13 +288,7 @@ func handleStop(
 		return
 	}
 
-	turnStart := parseStepTime(state.TurnStartedAt)
-	var (
-		newCommits      []observedCommit
-		rebaseOnlyRepos []string
-		baseSHAByRepo   = make(map[string]string)
-	)
-
+	var changedWorktrees []madeleine.TurnWorktree
 	for _, root := range candidateRepos {
 		prevHEAD := state.TurnHeadByWorktree[root]
 		newHEAD, err := gitcmd.HeadSHA(ctx, root)
@@ -322,32 +302,12 @@ func handleStop(
 		if newHEAD == prevHEAD {
 			continue
 		}
-
-		commits, logErr := gitcmd.CommitsBetween(ctx, root, prevHEAD, newHEAD, 50)
-		state.TurnHeadByWorktree[root] = newHEAD
-		if logErr != nil || len(commits) == 0 {
-			rebaseOnlyRepos = append(rebaseOnlyRepos, root)
-			continue
-		}
-
-		branch, _ := gitcmd.CurrentBranch(ctx, root)
-		fresh := filterFreshCommits(commits, turnStart)
-		if len(fresh) == 0 {
-			rebaseOnlyRepos = append(rebaseOnlyRepos, root)
-			continue
-		}
-
-		baseSHAByRepo[root] = prevHEAD
-		for _, c := range fresh {
-			newCommits = append(newCommits, observedCommit{
-				repoRoot: root,
-				branch:   branch,
-				info:     c,
-			})
-		}
+		changedWorktrees = append(changedWorktrees, madeleine.TurnWorktree{
+			RepositoryRoot: root,
+			PreviousHead:   prevHEAD,
+		})
 	}
-
-	if len(newCommits) == 0 && len(rebaseOnlyRepos) == 0 {
+	if len(changedWorktrees) == 0 {
 		return
 	}
 
@@ -357,75 +317,48 @@ func handleStop(
 	}
 	defer service.Close()
 
-	for _, root := range rebaseOnlyRepos {
-		_, _ = service.SyncRebases(ctx, madeleine.SyncRebasesRequest{
-			RepositoryRoot: root,
-		})
-	}
-
-	if len(newCommits) == 0 {
-		return
-	}
-
-	convKey := madeleine.ConversationKey{
-		Harness:    madeleine.HarnessAGY,
-		ExternalID: payload.ConversationID,
-	}
-
-	slice, sliceErr := ExtractSlice(payload.TranscriptPath, state.LastStepIndex, -1)
-	if sliceErr == nil {
-		files := buildEpisodeFiles(slice.MutatedPaths, payload.CWD, baseSHAByRepo, state.TurnHeadByWorktree)
+	var (
+		turnSlice     *madeleine.TurnSlice
+		sliceLastStep int
+	)
+	if slice, sliceErr := extractSlice(payload.TranscriptPath, state.LastStepIndex, -1); sliceErr == nil {
+		files := buildEpisodeFiles(slice.MutatedPaths, payload.CWD)
 		if len(files) > 0 && len(slice.Entries) > 0 {
-			entries := appendCommitEntries(slice.Entries, newCommits)
-			commitInputs := make([]madeleine.EpisodeCommitInput, len(newCommits))
-			for i, c := range newCommits {
-				commitInputs[i] = madeleine.EpisodeCommitInput{
-					RepositoryRoot: c.repoRoot,
-					SHA:            c.info.SHA,
-					Branch:         c.branch,
-				}
-			}
-
-			now := time.Now().UTC()
-			startedAt, endedAt := sliceBounds(slice, now)
-			_, createErr := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
-				ConversationKey: convKey,
-				BoundaryCursor:  fmt.Sprintf("step:%d", slice.LastStepIndex),
-				StartedAt:       startedAt,
-				EndedAt:         endedAt,
-				Entries:         entries,
-				Files:           files,
-				Commits:         commitInputs,
-			})
-			if createErr == nil {
-				state.LastStepIndex = slice.LastStepIndex
-				spawn("summarize", "--harness", "agy")
-				return
+			startedAt, endedAt := sliceBounds(slice, time.Now().UTC())
+			sliceLastStep = slice.LastStepIndex
+			turnSlice = &madeleine.TurnSlice{
+				BoundaryCursor: fmt.Sprintf("step:%d", slice.LastStepIndex),
+				StartedAt:      startedAt,
+				EndedAt:        endedAt,
+				Entries:        slice.Entries,
+				Files:          files,
 			}
 		}
 	}
 
-	shasByRepo := make(map[string][]string)
-	for _, c := range newCommits {
-		shasByRepo[c.repoRoot] = append(shasByRepo[c.repoRoot], c.info.SHA)
+	res, err := service.ObserveTurn(ctx, madeleine.ObserveTurnRequest{
+		ConversationKey: madeleine.ConversationKey{
+			Harness:    madeleine.HarnessAGY,
+			ExternalID: payload.ConversationID,
+		},
+		TurnStartedAt: parseStepTime(state.TurnStartedAt),
+		Worktrees:     changedWorktrees,
+		Slice:         turnSlice,
+	})
+	if err != nil {
+		return
 	}
-	for root, shas := range shasByRepo {
-		_, _ = service.SyncRebases(ctx, madeleine.SyncRebasesRequest{
-			RepositoryRoot:  root,
-			ConversationKey: &convKey,
-			CommitSHAs:      shas,
-		})
+	maps.Copy(state.TurnHeadByWorktree, res.CurrentHeadByWorktree)
+	if res.Episode != nil && turnSlice != nil {
+		state.LastStepIndex = sliceLastStep
+		if res.Created {
+			spawn("summarize", "--harness", "agy")
+		}
 	}
 }
 
-type observedCommit struct {
-	repoRoot string
-	branch   string
-	info     gitcmd.CommitInfo
-}
-
-func hydrateResumedState(ctx context.Context, payload HookPayload, home string, state *ConversationState) {
-	if checkpoints, err := FindCheckpointsAfter(payload.TranscriptPath, -1); err == nil && len(checkpoints) > 0 {
+func hydrateResumedState(ctx context.Context, payload hookPayload, home string, state *conversationState) {
+	if checkpoints, err := findCheckpointsAfter(payload.TranscriptPath, -1); err == nil && len(checkpoints) > 0 {
 		state.LastCheckpointStep = checkpoints[len(checkpoints)-1]
 		if state.LastCheckpointStep > state.LastStepIndex {
 			state.LastStepIndex = state.LastCheckpointStep
@@ -438,11 +371,9 @@ func hydrateResumedState(ctx context.Context, payload HookPayload, home string, 
 	}
 	defer service.Close()
 
-	boundaries, err := service.ListConversationBoundaries(ctx, madeleine.ConversationBoundariesRequest{
-		ConversationKey: madeleine.ConversationKey{
-			Harness:    madeleine.HarnessAGY,
-			ExternalID: payload.ConversationID,
-		},
+	boundaries, err := service.ListConversationBoundaries(ctx, madeleine.ConversationKey{
+		Harness:    madeleine.HarnessAGY,
+		ExternalID: payload.ConversationID,
 	})
 	if err != nil {
 		return
@@ -456,15 +387,15 @@ func hydrateResumedState(ctx context.Context, payload HookPayload, home string, 
 
 func syncCompactions(
 	ctx context.Context,
-	payload HookPayload,
+	payload hookPayload,
 	home string,
-	state *ConversationState,
+	state *conversationState,
 	spawn func(args ...string),
 ) {
 	if strings.TrimSpace(payload.TranscriptPath) == "" {
 		return
 	}
-	checkpoints, err := FindCheckpointsAfter(payload.TranscriptPath, state.LastCheckpointStep)
+	checkpoints, err := findCheckpointsAfter(payload.TranscriptPath, state.LastCheckpointStep)
 	if err != nil || len(checkpoints) == 0 {
 		return
 	}
@@ -488,31 +419,31 @@ func syncCompactions(
 
 	createdAny := false
 	for _, cpStep := range checkpoints {
+		var turnSlice *madeleine.TurnSlice
 		if cpStep > state.LastStepIndex+1 && len(steps) > 0 {
 			slice := extractSliceFromSteps(steps, state.LastStepIndex, cpStep-1)
 			if len(slice.Entries) > 0 && len(slice.MutatedPaths) > 0 {
-				files := buildEpisodeFiles(slice.MutatedPaths, payload.CWD, nil, state.TurnHeadByWorktree)
+				files := buildEpisodeFiles(slice.MutatedPaths, payload.CWD)
 				if len(files) > 0 {
-					now := time.Now().UTC()
-					startedAt, endedAt := sliceBounds(slice, now)
-					_, createErr := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
-						ConversationKey: convKey,
-						BoundaryCursor:  fmt.Sprintf("step:%d", slice.LastStepIndex),
-						StartedAt:       startedAt,
-						EndedAt:         endedAt,
-						Entries:         slice.Entries,
-						Files:           files,
-					})
-					if createErr == nil {
-						createdAny = true
+					startedAt, endedAt := sliceBounds(slice, time.Now().UTC())
+					turnSlice = &madeleine.TurnSlice{
+						BoundaryCursor: fmt.Sprintf("step:%d", slice.LastStepIndex),
+						StartedAt:      startedAt,
+						EndedAt:        endedAt,
+						Entries:        slice.Entries,
+						Files:          files,
 					}
 				}
 			}
 		}
 
-		_, _ = service.BumpCompactionEpoch(ctx, madeleine.BumpCompactionRequest{
+		res, cpErr := service.RecordCheckpoint(ctx, madeleine.RecordCheckpointRequest{
 			ConversationKey: convKey,
+			Slice:           turnSlice,
 		})
+		if cpErr == nil && res.Created {
+			createdAny = true
+		}
 		state.LastCheckpointStep = cpStep
 		if cpStep > state.LastStepIndex {
 			state.LastStepIndex = cpStep
@@ -526,7 +457,18 @@ func syncCompactions(
 	}
 }
 
-func discoverPayloadWorktrees(payload HookPayload) []string {
+func excludedEpisodeIDs(injected map[string]bool) []madeleine.EpisodeID {
+	if len(injected) == 0 {
+		return nil
+	}
+	ids := make([]madeleine.EpisodeID, 0, len(injected))
+	for id := range injected {
+		ids = append(ids, madeleine.EpisodeID(id))
+	}
+	return ids
+}
+
+func discoverPayloadWorktrees(payload hookPayload) []string {
 	seen := make(map[string]bool)
 	var roots []string
 	add := func(path string) {
@@ -544,7 +486,7 @@ func discoverPayloadWorktrees(payload HookPayload) []string {
 	return roots
 }
 
-func collectStopCandidateRepos(payload HookPayload, state *ConversationState) []string {
+func collectStopCandidateRepos(payload hookPayload, state *conversationState) []string {
 	seen := make(map[string]bool)
 	var roots []string
 	add := func(root string) {
@@ -563,7 +505,7 @@ func collectStopCandidateRepos(payload HookPayload, state *ConversationState) []
 	return roots
 }
 
-func snapshotWorktreeHead(ctx context.Context, state *ConversationState, root string, force bool) {
+func snapshotWorktreeHead(ctx context.Context, state *conversationState, root string, force bool) {
 	if root == "" {
 		return
 	}
@@ -575,7 +517,7 @@ func snapshotWorktreeHead(ctx context.Context, state *ConversationState, root st
 	}
 }
 
-func reconcileWorktreeOnce(state *ConversationState, root string, spawn func(args ...string)) {
+func reconcileWorktreeOnce(state *conversationState, root string, spawn func(args ...string)) {
 	if root == "" || state.ReconciledWorktrees[root] {
 		return
 	}
@@ -583,30 +525,7 @@ func reconcileWorktreeOnce(state *ConversationState, root string, spawn func(arg
 	spawn("reconcile-bg", "--repo", root)
 }
 
-func filterFreshCommits(commits []gitcmd.CommitInfo, turnStart time.Time) []gitcmd.CommitInfo {
-	if turnStart.IsZero() {
-		return commits
-	}
-	cutoff := turnStart.Add(-commitAuthorSkewTolerance)
-	fresh := make([]gitcmd.CommitInfo, 0, len(commits))
-	for _, c := range commits {
-		authorTime := parseStepTime(c.AuthorDate)
-		committerTime := parseStepTime(c.CommitterDate)
-		if (authorTime.IsZero() && committerTime.IsZero()) ||
-			(!authorTime.IsZero() && !authorTime.Before(cutoff)) ||
-			(!committerTime.IsZero() && !committerTime.Before(cutoff)) {
-			fresh = append(fresh, c)
-		}
-	}
-	return fresh
-}
-
-func buildEpisodeFiles(
-	mutatedPaths []string,
-	cwd string,
-	baseSHAByRepo map[string]string,
-	fallbackHeadByRepo map[string]string,
-) []madeleine.EpisodeFileInput {
+func buildEpisodeFiles(mutatedPaths []string, cwd string) []madeleine.EpisodeFileInput {
 	files := make([]madeleine.EpisodeFileInput, 0, len(mutatedPaths))
 	for _, rawPath := range mutatedPaths {
 		absPath := resolveToolTargetPath(rawPath, cwd)
@@ -614,36 +533,15 @@ func buildEpisodeFiles(
 		if root == "" {
 			continue
 		}
-		baseSHA := baseSHAByRepo[root]
-		if baseSHA == "" {
-			baseSHA = fallbackHeadByRepo[root]
-		}
 		files = append(files, madeleine.EpisodeFileInput{
 			RepositoryRoot: root,
 			Path:           absPath,
-			BaseSHA:        baseSHA,
 		})
 	}
 	return files
 }
 
-func appendCommitEntries(
-	entries []madeleine.TranscriptEntry,
-	commits []observedCommit,
-) []madeleine.TranscriptEntry {
-	out := make([]madeleine.TranscriptEntry, len(entries), len(entries)+len(commits))
-	copy(out, entries)
-	for _, c := range commits {
-		out = append(out, madeleine.TranscriptEntry{
-			Kind:      madeleine.TranscriptEntryCommit,
-			CommitSHA: c.info.SHA,
-			Text:      c.info.Subject,
-		})
-	}
-	return out
-}
-
-func sliceBounds(slice TranscriptSlice, fallback time.Time) (time.Time, time.Time) {
+func sliceBounds(slice transcriptSlice, fallback time.Time) (time.Time, time.Time) {
 	started := slice.StartedAt
 	ended := slice.EndedAt
 	if started.IsZero() {

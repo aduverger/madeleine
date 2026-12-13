@@ -6,7 +6,7 @@ import (
 	"io"
 )
 
-const ProtocolVersion = 2
+const ProtocolVersion = 3
 
 type requestEnvelope struct {
 	ProtocolVersion *int             `json:"protocol_version"`

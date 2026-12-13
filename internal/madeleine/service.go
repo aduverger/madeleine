@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aduverger/madeleine/internal/store"
@@ -11,6 +12,9 @@ import (
 
 type Service struct {
 	database *store.DB
+
+	repoCacheMu  sync.RWMutex
+	repoIDByRoot map[string]string
 }
 
 func CheckDataDirectory(options Options) error {
@@ -26,7 +30,10 @@ func Open(ctx context.Context, options Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{database: database}, nil
+	return &Service{
+		database:     database,
+		repoIDByRoot: make(map[string]string),
+	}, nil
 }
 
 func (s *Service) Close() error {
@@ -56,42 +63,13 @@ func (s *Service) Status(ctx context.Context) (StatusSummary, error) {
 	}, nil
 }
 
-func (s *Service) BumpCompactionEpoch(ctx context.Context, request BumpCompactionRequest) (Conversation, error) {
-	if err := validateConversationKey(request.ConversationKey); err != nil {
-		return Conversation{}, wrapError("bump compaction epoch", request.ConversationKey.ExternalID, err)
+func (s *Service) ListConversationBoundaries(ctx context.Context, key ConversationKey) ([]string, error) {
+	if err := validateConversationKey(key); err != nil {
+		return nil, wrapError("list conversation boundaries", key.ExternalID, err)
 	}
-
-	var conversation Conversation
-	err := s.database.WithTransaction(ctx, func(transaction *store.Tx) error {
-		newID, err := newConversationID()
-		if err != nil {
-			return err
-		}
-		record, err := transaction.BumpCompactionEpoch(
-			ctx, string(newID), string(request.ConversationKey.Harness),
-			request.ConversationKey.ExternalID, nowUTC(),
-		)
-		if err != nil {
-			return err
-		}
-		conversation = conversationFromRecord(record)
-		return nil
-	})
+	cursors, err := s.database.ListConversationBoundaries(ctx, string(key.Harness), key.ExternalID)
 	if err != nil {
-		return Conversation{}, wrapError("bump compaction epoch", request.ConversationKey.ExternalID, err)
-	}
-	return conversation, nil
-}
-
-func (s *Service) ListConversationBoundaries(ctx context.Context, request ConversationBoundariesRequest) ([]string, error) {
-	if err := validateConversationKey(request.ConversationKey); err != nil {
-		return nil, wrapError("list conversation boundaries", request.ConversationKey.ExternalID, err)
-	}
-	cursors, err := s.database.ListConversationBoundaries(
-		ctx, string(request.ConversationKey.Harness), request.ConversationKey.ExternalID,
-	)
-	if err != nil {
-		return nil, wrapError("list conversation boundaries", request.ConversationKey.ExternalID, err)
+		return nil, wrapError("list conversation boundaries", key.ExternalID, err)
 	}
 	if cursors == nil {
 		return []string{}, nil

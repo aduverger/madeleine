@@ -4,109 +4,176 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
+	"github.com/aduverger/madeleine/internal/format"
 	"github.com/aduverger/madeleine/internal/madeleine"
 )
 
 type methodHandler func(context.Context, *madeleine.Service, json.RawMessage) (any, error)
 
-type resolveRepositoryParams struct {
-	Path string `json:"path"`
+type conversationBoundariesParams struct {
+	ConversationKey madeleine.ConversationKey `json:"conversation_key"`
+}
+
+type listPendingParams struct {
+	Limit int `json:"limit,omitempty"`
+}
+
+type pendingEpisodeResponse struct {
+	Episode madeleine.Episode `json:"episode"`
+	Prompt  string            `json:"prompt"`
+}
+
+type publishEpisodeParams struct {
+	EpisodeID   madeleine.EpisodeID `json:"episode_id"`
+	RawResponse string              `json:"raw_response,omitempty"`
+	L1          string              `json:"l1,omitempty"`
+	L2          string              `json:"l2,omitempty"`
+}
+
+type reconcileRepositoryParams struct {
+	RepositoryRoot string `json:"repository_root"`
+	BatchLimit     int    `json:"batch_limit,omitempty"`
+}
+
+type contextResponse struct {
+	Path     string                     `json:"path"`
+	Episodes []madeleine.EpisodeSummary `json:"episodes"`
+	Rendered string                     `json:"rendered"`
+}
+
+type episodeParams struct {
+	EpisodeID madeleine.EpisodeID `json:"episode_id"`
+}
+
+type episodeResponse struct {
+	Episode  madeleine.Episode `json:"episode"`
+	Rendered string            `json:"rendered"`
+}
+
+type transcriptResponse struct {
+	Transcript madeleine.TranscriptView `json:"transcript"`
+	Rendered   string                   `json:"rendered"`
+}
+
+type searchPathResponse struct {
+	Result   madeleine.SearchPathResult `json:"result"`
+	Rendered string                     `json:"rendered"`
 }
 
 var methodHandlers = map[string]methodHandler{
-	"repository.resolve":           resolveRepository,
-	"conversation.bump_compaction": bumpCompactionEpoch,
-	"conversation.boundaries":      listConversationBoundaries,
-	"episode.create":               createEpisode,
-	"episode.sync_rebases":         syncRebases,
-	"episode.list_pending":         listPendingEpisodes,
-	"episode.publish":              publishEpisode,
-	"repository.reconcile":         reconcileRepository,
-	"context.for_paths":            contextForPaths,
-	"episode.get":                  getEpisode,
-	"transcript.get":               getTranscript,
-	"path.search":                  searchPath,
+	"turn.observe":            observeTurn,
+	"checkpoint.record":       recordCheckpoint,
+	"conversation.boundaries": listConversationBoundaries,
+	"episode.list_pending":    listPendingEpisodes,
+	"episode.publish":         publishEpisode,
+	"repository.reconcile":    reconcileRepository,
+	"context.for_path":        contextForPath,
+	"episode.get":             getEpisode,
+	"transcript.get":          getTranscript,
+	"path.search":             searchPath,
 }
 
-func resolveRepository(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request resolveRepositoryParams
+func observeTurn(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
+	var request madeleine.ObserveTurnRequest
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.ResolveRepository(ctx, request.Path)
+	return service.ObserveTurn(ctx, request)
 }
 
-func bumpCompactionEpoch(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request madeleine.BumpCompactionRequest
+func recordCheckpoint(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
+	var request madeleine.RecordCheckpointRequest
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.BumpCompactionEpoch(ctx, request)
+	return service.RecordCheckpoint(ctx, request)
 }
 
 func listConversationBoundaries(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request madeleine.ConversationBoundariesRequest
+	var request conversationBoundariesParams
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.ListConversationBoundaries(ctx, request)
-}
-
-func createEpisode(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request madeleine.CreateEpisodeRequest
-	if err := decodeParams(params, &request); err != nil {
-		return nil, err
-	}
-	return service.CreateEpisode(ctx, request)
-}
-
-func syncRebases(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request madeleine.SyncRebasesRequest
-	if err := decodeParams(params, &request); err != nil {
-		return nil, err
-	}
-	return service.SyncRebases(ctx, request)
+	return service.ListConversationBoundaries(ctx, request.ConversationKey)
 }
 
 func listPendingEpisodes(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request madeleine.ListPendingRequest
+	var request listPendingParams
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.ListPendingEpisodes(ctx, request)
+	pending, err := service.ListPendingEpisodes(ctx, request.Limit)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]pendingEpisodeResponse, len(pending))
+	for i, item := range pending {
+		result[i] = pendingEpisodeResponse{
+			Episode: item.Episode,
+			Prompt:  format.BuildSummaryPrompt(item),
+		}
+	}
+	return result, nil
 }
 
 func publishEpisode(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request madeleine.PublishEpisodeRequest
+	var request publishEpisodeParams
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.PublishEpisodeSummary(ctx, request)
+	l1, l2 := request.L1, request.L2
+	if strings.TrimSpace(request.RawResponse) != "" {
+		if strings.TrimSpace(l1) != "" || strings.TrimSpace(l2) != "" {
+			return nil, fmt.Errorf("%w: raw_response cannot be combined with l1 or l2", madeleine.ErrInvalidState)
+		}
+		var err error
+		l1, l2, err = format.ParseSummary([]byte(request.RawResponse))
+		if err != nil {
+			return nil, err
+		}
+	}
+	return service.PublishEpisodeSummary(ctx, request.EpisodeID, l1, l2)
 }
 
 func reconcileRepository(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request madeleine.ReconcileRepositoryRequest
+	var request reconcileRepositoryParams
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.ReconcileRepository(ctx, request)
+	return service.ReconcileRepository(ctx, request.RepositoryRoot, request.BatchLimit)
 }
 
-func contextForPaths(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
+func contextForPath(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
 	var request madeleine.ContextRequest
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.ContextForPaths(ctx, request)
+	fc, err := service.ContextForPath(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	return contextResponse{
+		Path:     fc.Path,
+		Episodes: fc.Episodes,
+		Rendered: format.RenderContext([]madeleine.FileContext{fc}),
+	}, nil
 }
 
 func getEpisode(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request madeleine.EpisodeRequest
+	var request episodeParams
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.GetEpisode(ctx, request)
+	ep, err := service.GetEpisode(ctx, request.EpisodeID)
+	if err != nil {
+		return nil, err
+	}
+	return episodeResponse{
+		Episode:  ep,
+		Rendered: format.RenderEpisode(ep),
+	}, nil
 }
 
 func getTranscript(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
@@ -114,7 +181,15 @@ func getTranscript(ctx context.Context, service *madeleine.Service, params json.
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.GetTranscript(ctx, request)
+	view, err := service.GetTranscript(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	rendered, fitted := format.RenderTranscript(view)
+	return transcriptResponse{
+		Transcript: fitted,
+		Rendered:   rendered,
+	}, nil
 }
 
 func searchPath(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
@@ -122,7 +197,14 @@ func searchPath(ctx context.Context, service *madeleine.Service, params json.Raw
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	return service.SearchPath(ctx, request)
+	result, err := service.SearchPath(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	return searchPathResponse{
+		Result:   result,
+		Rendered: format.RenderSearch(result),
+	}, nil
 }
 
 func decodeParams(params json.RawMessage, destination any) error {

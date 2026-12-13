@@ -16,37 +16,43 @@ func TestRunSummarizeDrainsQueueOldestFirstAndCleansConversations(t *testing.T) 
 	ctx := context.Background()
 	home := t.TempDir()
 	repo := initTestGitRepo(t)
+	writeTestFile(t, filepath.Join(repo, "init.txt"), "init\n")
+	baseSHA := gitCommitAll(t, repo, "init")
 	fileA := filepath.Join(repo, "a.go")
 	fileB := filepath.Join(repo, "b.go")
 	writeTestFile(t, fileA, "package main\n")
 	sha1 := gitCommitAll(t, repo, "first change")
 	writeTestFile(t, fileB, "package main\n")
-	sha2 := gitCommitAll(t, repo, "second change")
+	gitCommitAll(t, repo, "second change")
 
 	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
 	if err != nil {
 		t.Fatalf("open service: %v", err)
 	}
-	ep1, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+	ep1, err := service.ObserveTurn(ctx, madeleine.ObserveTurnRequest{
 		ConversationKey: madeleine.ConversationKey{Harness: madeleine.HarnessAGY, ExternalID: "conv-sum"},
-		BoundaryCursor:  "step:1",
-		StartedAt:       time.Now().UTC().Add(-2 * time.Minute),
-		EndedAt:         time.Now().UTC().Add(-time.Minute),
-		Entries:         []madeleine.TranscriptEntry{{Kind: madeleine.TranscriptEntryUser, Text: "FIRST_EPISODE_MARKER"}},
-		Files:           []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: fileA}},
-		Commits:         []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha1}},
+		Worktrees:       []madeleine.TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &madeleine.TurnSlice{
+			BoundaryCursor: "step:1",
+			StartedAt:      time.Now().UTC().Add(-2 * time.Minute),
+			EndedAt:        time.Now().UTC().Add(-time.Minute),
+			Entries:        []madeleine.TranscriptEntryInput{{Kind: madeleine.TranscriptEntryUser, Text: "FIRST_EPISODE_MARKER"}},
+			Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: fileA}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("create ep1: %v", err)
 	}
-	ep2, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+	ep2, err := service.ObserveTurn(ctx, madeleine.ObserveTurnRequest{
 		ConversationKey: madeleine.ConversationKey{Harness: madeleine.HarnessAGY, ExternalID: "conv-sum"},
-		BoundaryCursor:  "step:2",
-		StartedAt:       time.Now().UTC().Add(-time.Minute),
-		EndedAt:         time.Now().UTC(),
-		Entries:         []madeleine.TranscriptEntry{{Kind: madeleine.TranscriptEntryUser, Text: "SECOND_EPISODE_MARKER"}},
-		Files:           []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: fileB}},
-		Commits:         []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha2}},
+		Worktrees:       []madeleine.TurnWorktree{{RepositoryRoot: repo, PreviousHead: sha1}},
+		Slice: &madeleine.TurnSlice{
+			BoundaryCursor: "step:2",
+			StartedAt:      time.Now().UTC().Add(-time.Minute),
+			EndedAt:        time.Now().UTC(),
+			Entries:        []madeleine.TranscriptEntryInput{{Kind: madeleine.TranscriptEntryUser, Text: "SECOND_EPISODE_MARKER"}},
+			Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: fileB}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("create ep2: %v", err)
@@ -92,11 +98,11 @@ esac
 	}
 	defer service.Close()
 
-	got1, err := service.GetEpisode(ctx, madeleine.EpisodeRequest{EpisodeID: ep1.Episode.ID})
+	got1, err := service.GetEpisode(ctx, ep1.Episode.ID)
 	if err != nil || got1.SummaryStatus != madeleine.SummaryStatusPublished || got1.L1 != "First why summary." {
 		t.Fatalf("unexpected ep1: %+v (err=%v)", got1, err)
 	}
-	got2, err := service.GetEpisode(ctx, madeleine.EpisodeRequest{EpisodeID: ep2.Episode.ID})
+	got2, err := service.GetEpisode(ctx, ep2.Episode.ID)
 	if err != nil || got2.SummaryStatus != madeleine.SummaryStatusPublished || got2.L1 != "Second why summary." {
 		t.Fatalf("unexpected ep2: %+v (err=%v)", got2, err)
 	}
@@ -153,22 +159,26 @@ func TestRunSummarizeFailureLeavesEpisodePending(t *testing.T) {
 	ctx := context.Background()
 	home := t.TempDir()
 	repo := initTestGitRepo(t)
+	writeTestFile(t, filepath.Join(repo, "init.txt"), "init\n")
+	baseSHA := gitCommitAll(t, repo, "init")
 	filePath := filepath.Join(repo, "x.go")
 	writeTestFile(t, filePath, "package main\n")
-	sha := gitCommitAll(t, repo, "add x")
+	gitCommitAll(t, repo, "add x")
 
 	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
 	if err != nil {
 		t.Fatalf("open service: %v", err)
 	}
-	ep, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+	ep, err := service.ObserveTurn(ctx, madeleine.ObserveTurnRequest{
 		ConversationKey: madeleine.ConversationKey{Harness: madeleine.HarnessAGY, ExternalID: "conv-fail"},
-		BoundaryCursor:  "step:1",
-		StartedAt:       time.Now().UTC(),
-		EndedAt:         time.Now().UTC(),
-		Entries:         []madeleine.TranscriptEntry{{Kind: madeleine.TranscriptEntryUser, Text: "Add x"}},
-		Files:           []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: filePath}},
-		Commits:         []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha}},
+		Worktrees:       []madeleine.TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &madeleine.TurnSlice{
+			BoundaryCursor: "step:1",
+			StartedAt:      time.Now().UTC(),
+			EndedAt:        time.Now().UTC(),
+			Entries:        []madeleine.TranscriptEntryInput{{Kind: madeleine.TranscriptEntryUser, Text: "Add x"}},
+			Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: filePath}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("create episode: %v", err)
@@ -222,7 +232,7 @@ func TestRunSummarizeFailureLeavesEpisodePending(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open service: %v", err)
 			}
-			got, err := svc.GetEpisode(ctx, madeleine.EpisodeRequest{EpisodeID: ep.Episode.ID})
+			got, err := svc.GetEpisode(ctx, ep.Episode.ID)
 			_ = svc.Close()
 			if err != nil || got.SummaryStatus != madeleine.SummaryStatusPending {
 				t.Fatalf("episode should stay pending, got %+v (err=%v)", got, err)
@@ -235,25 +245,29 @@ func TestRunSummarizeDrainsNewlyArrivedEpisodeBeforeRelease(t *testing.T) {
 	ctx := context.Background()
 	home := t.TempDir()
 	repo := initTestGitRepo(t)
+	writeTestFile(t, filepath.Join(repo, "init.txt"), "init\n")
+	baseSHA := gitCommitAll(t, repo, "init")
 	fileA := filepath.Join(repo, "first.go")
 	fileB := filepath.Join(repo, "second.go")
 	writeTestFile(t, fileA, "package main\n")
 	sha1 := gitCommitAll(t, repo, "first")
 	writeTestFile(t, fileB, "package main\n")
-	sha2 := gitCommitAll(t, repo, "second")
+	gitCommitAll(t, repo, "second")
 
 	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
 	if err != nil {
 		t.Fatalf("open service: %v", err)
 	}
-	ep1, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+	ep1, err := service.ObserveTurn(ctx, madeleine.ObserveTurnRequest{
 		ConversationKey: madeleine.ConversationKey{Harness: madeleine.HarnessAGY, ExternalID: "conv-recheck"},
-		BoundaryCursor:  "step:1",
-		StartedAt:       time.Now().UTC().Add(-time.Minute),
-		EndedAt:         time.Now().UTC(),
-		Entries:         []madeleine.TranscriptEntry{{Kind: madeleine.TranscriptEntryUser, Text: "FIRST_ARRIVAL"}},
-		Files:           []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: fileA}},
-		Commits:         []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha1}},
+		Worktrees:       []madeleine.TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &madeleine.TurnSlice{
+			BoundaryCursor: "step:1",
+			StartedAt:      time.Now().UTC().Add(-time.Minute),
+			EndedAt:        time.Now().UTC(),
+			Entries:        []madeleine.TranscriptEntryInput{{Kind: madeleine.TranscriptEntryUser, Text: "FIRST_ARRIVAL"}},
+			Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: fileA}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("create ep1: %v", err)
@@ -295,14 +309,16 @@ esac
 			done <- openErr
 			return
 		}
-		created, createErr := svc.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+		created, createErr := svc.ObserveTurn(ctx, madeleine.ObserveTurnRequest{
 			ConversationKey: madeleine.ConversationKey{Harness: madeleine.HarnessAGY, ExternalID: "conv-recheck"},
-			BoundaryCursor:  "step:2",
-			StartedAt:       time.Now().UTC(),
-			EndedAt:         time.Now().UTC(),
-			Entries:         []madeleine.TranscriptEntry{{Kind: madeleine.TranscriptEntryUser, Text: "SECOND_ARRIVAL"}},
-			Files:           []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: fileB}},
-			Commits:         []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha2}},
+			Worktrees:       []madeleine.TurnWorktree{{RepositoryRoot: repo, PreviousHead: sha1}},
+			Slice: &madeleine.TurnSlice{
+				BoundaryCursor: "step:2",
+				StartedAt:      time.Now().UTC(),
+				EndedAt:        time.Now().UTC(),
+				Entries:        []madeleine.TranscriptEntryInput{{Kind: madeleine.TranscriptEntryUser, Text: "SECOND_ARRIVAL"}},
+				Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: fileB}},
+			},
 		})
 		_ = svc.Close()
 		if createErr == nil {
@@ -334,7 +350,7 @@ esac
 	}
 	defer svc.Close()
 	for _, id := range []madeleine.EpisodeID{ep1.Episode.ID, ep2ID} {
-		got, err := svc.GetEpisode(ctx, madeleine.EpisodeRequest{EpisodeID: id})
+		got, err := svc.GetEpisode(ctx, id)
 		if err != nil || got.SummaryStatus != madeleine.SummaryStatusPublished {
 			t.Fatalf("episode %s status = %q (err=%v), want published", id, got.SummaryStatus, err)
 		}

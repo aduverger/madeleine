@@ -21,7 +21,6 @@ describe("registerMadeleine (v0.2)", () => {
 
     const client: MadeleineClient = {
       async doctor() {
-        // Even if repository check were false, Madeleine stays enabled in workspace mode.
         return healthyDoctorResult().checks.map((c) =>
           c.name === "repository" ? { ...c, ok: false, detail: "not a Git repository" } : c,
         );
@@ -36,38 +35,35 @@ describe("registerMadeleine (v0.2)", () => {
           unlanded_commits: 0,
         };
       },
-      async resolveRepository(path) {
-        return { id: "r1", worktree_root: path, git_common_dir: `${path}/.git` };
-      },
       async reconcileRepository() {
-        return { repository_id: "r1", checked: 0, landed: 0 };
+        return { checked: 0, landed: 0 };
       },
-      async bumpCompaction(externalID) {
+      async observeTurn() {
+        return { created: false };
+      },
+      async recordCheckpoint(req) {
         return {
-          id: "c1",
-          conversation_key: { harness: "pi", external_id: externalID },
-          compaction_epoch: 1,
-          created_at: "2026-01-01T00:00:00Z",
-          updated_at: "2026-01-01T00:00:00Z",
+          conversation: {
+            id: "c1",
+            conversation_key: req.conversation_key,
+            compaction_epoch: 1,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          },
+          created: false,
         };
       },
       async listConversationBoundaries() {
         return [];
       },
-      async createEpisode() {
-        throw new Error("unused");
-      },
-      async syncRebases() {
-        return { repository_id: "r1", updated_commits: 0 };
-      },
       async listPendingEpisodes() {
         return [];
       },
-      async publishEpisode() {
+      async publishEpisodeSummary() {
         throw new Error("unused");
       },
-      async contextForPaths() {
-        return [];
+      async contextForPath(req) {
+        return { path: req.path, episodes: [], rendered: "" };
       },
       async getEpisode() {
         throw new Error("unused");

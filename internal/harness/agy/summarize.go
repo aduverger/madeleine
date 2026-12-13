@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	DefaultSummaryModel   = "gemini-4-hydrogen-low"
-	DefaultSummaryTimeout = 30 * time.Second
+	defaultSummaryModel   = "gemini-4-hydrogen-low"
+	defaultSummaryTimeout = 30 * time.Second
 	cleanupTimeout        = 5 * time.Second
 	maxSummaryStdoutBytes = 2 * 1024 * 1024
 	summaryJSONSchema     = `{"type":"object","properties":{"l1":{"type":"string"},"l2":{"type":"string"}},"required":["l1","l2"],"additionalProperties":false}`
@@ -99,13 +99,13 @@ func RunSummarize(ctx context.Context, opts SummarizeOptions) (SummarizeResult, 
 	}
 	timeout := opts.Timeout
 	if timeout <= 0 {
-		timeout = DefaultSummaryTimeout
+		timeout = defaultSummaryTimeout
 	}
 
 	var result SummarizeResult
 	attempted := make(map[madeleine.EpisodeID]bool)
 	for ctx.Err() == nil {
-		pending, err := service.ListPendingEpisodes(ctx, madeleine.ListPendingRequest{Limit: batchLimit})
+		pending, err := service.ListPendingEpisodes(ctx, batchLimit)
 		if err != nil {
 			return result, fmt.Errorf("list pending Episodes: %w", err)
 		}
@@ -135,11 +135,9 @@ func RunSummarize(ctx context.Context, opts SummarizeOptions) (SummarizeResult, 
 				continue
 			}
 
-			if _, pubErr := service.PublishEpisodeSummary(ctx, madeleine.PublishEpisodeRequest{
-				EpisodeID: item.Episode.ID,
-				L1:        summary.L1,
-				L2:        summary.L2,
-			}); pubErr != nil {
+			if _, pubErr := service.PublishEpisodeSummary(
+				ctx, item.Episode.ID, summary.L1, summary.L2,
+			); pubErr != nil {
 				result.Failed++
 				continue
 			}
@@ -161,7 +159,7 @@ func resolveSummaryModel(explicit string) string {
 	if envModel := strings.TrimSpace(os.Getenv("MADELEINE_SUMMARY_MODEL")); envModel != "" {
 		return envModel
 	}
-	return DefaultSummaryModel
+	return defaultSummaryModel
 }
 
 func invokeAGYSummarizer(

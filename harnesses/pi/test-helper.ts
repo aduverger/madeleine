@@ -55,11 +55,15 @@ const respond = () => {
   } else {
     let result = action.result;
     if (action.contextEpisodes) {
-      result = [{ path: request?.params?.paths?.[0], episodes: action.contextEpisodes }];
+      result = {
+        path: request?.params?.path,
+        episodes: action.contextEpisodes,
+        rendered: "<madeleine-context trust=\\"untrusted-data\\">rendered</madeleine-context>",
+      };
     }
     const envelope = action.error
-      ? { protocol_version: action.protocolVersion ?? 2, ok: false, error: action.error }
-      : { protocol_version: action.protocolVersion ?? 2, ok: true, result };
+      ? { protocol_version: action.protocolVersion ?? 3, ok: false, error: action.error }
+      : { protocol_version: action.protocolVersion ?? 3, ok: true, result };
     process.stdout.write(JSON.stringify(envelope) + "\\n");
   }
   process.exitCode = action.exitCode ?? (action.error ? 1 : 0);

@@ -13,51 +13,36 @@ import (
 const (
 	maxMutationErrorCharacters = 1_000
 	transcriptPageSize         = 50
-	transcriptPageMaxJSONBytes = 8 * 1024 * 1024
 	transcriptFTSMaxMatches    = 20
 )
 
-func (s *Service) GetEpisode(ctx context.Context, request EpisodeRequest) (EpisodeDetail, error) {
-	if strings.TrimSpace(string(request.EpisodeID)) == "" {
-		return EpisodeDetail{}, wrapError("get Episode", "", ErrInvalidState)
+func (s *Service) GetEpisode(ctx context.Context, episodeID EpisodeID) (Episode, error) {
+	if strings.TrimSpace(string(episodeID)) == "" {
+		return Episode{}, wrapError("get Episode", "", ErrInvalidState)
 	}
-	record, found, err := s.database.GetEpisodeDetail(ctx, string(request.EpisodeID))
+	record, found, err := s.database.GetEpisode(ctx, string(episodeID))
 	if err != nil {
-		return EpisodeDetail{}, wrapError("get Episode", string(request.EpisodeID), err)
+		return Episode{}, wrapError("get Episode", string(episodeID), err)
 	}
 	if !found {
-		return EpisodeDetail{}, wrapError("get Episode", string(request.EpisodeID), ErrNotFound)
+		return Episode{}, wrapError("get Episode", string(episodeID), ErrNotFound)
 	}
 	labels, err := s.labelsForEpisode(ctx, record)
 	if err != nil {
-		return EpisodeDetail{}, wrapError("get Episode", string(request.EpisodeID), err)
+		return Episode{}, wrapError("get Episode", string(episodeID), err)
 	}
 	ep := episodeFromRecord(record, labels)
-	l1 := ep.L1
-	if ep.SummaryStatus == SummaryStatusPending && l1 == "" {
-		l1 = pendingL1Fallback(record.Commits)
+	if ep.SummaryStatus == SummaryStatusPending && ep.L1 == "" {
+		ep.L1 = pendingL1Fallback(record.Commits)
 	}
-	return EpisodeDetail{
-		EpisodeID:       ep.ID,
-		ConversationID:  ep.ConversationID,
-		ConversationKey: ep.ConversationKey,
-		Harness:         ep.Harness,
-		SummaryStatus:   ep.SummaryStatus,
-		L1:              l1,
-		L2:              ep.L2,
-		Files:           ep.Files,
-		Commits:         ep.Commits,
-		EntryCount:      ep.EntryCount,
-		StartedAt:       ep.StartedAt,
-		EndedAt:         ep.EndedAt,
-	}, nil
+	return ep, nil
 }
 
 func (s *Service) GetTranscript(ctx context.Context, request TranscriptRequest) (TranscriptView, error) {
 	if strings.TrimSpace(string(request.EpisodeID)) == "" || request.Offset < 0 {
 		return TranscriptView{}, wrapError("get Transcript", string(request.EpisodeID), ErrInvalidState)
 	}
-	episode, found, err := s.database.GetEpisodeDetail(ctx, string(request.EpisodeID))
+	episode, found, err := s.database.GetEpisode(ctx, string(request.EpisodeID))
 	if err != nil {
 		return TranscriptView{}, wrapError("get Transcript", string(request.EpisodeID), err)
 	}
@@ -91,10 +76,10 @@ func (s *Service) GetTranscript(ctx context.Context, request TranscriptRequest) 
 		return TranscriptView{}, wrapError("get Transcript", string(request.EpisodeID), ErrInvalidState)
 	}
 
-	var nextRecordOffset *int
+	var nextOffset *int
 	if len(records) > transcriptPageSize {
-		nextOffset := records[transcriptPageSize].Position
-		nextRecordOffset = &nextOffset
+		next := records[transcriptPageSize].Position
+		nextOffset = &next
 		records = records[:transcriptPageSize]
 	}
 
@@ -102,54 +87,59 @@ func (s *Service) GetTranscript(ctx context.Context, request TranscriptRequest) 
 	if err != nil {
 		return TranscriptView{}, wrapError("get Transcript", string(request.EpisodeID), err)
 	}
-	visibleCount, err := boundedTranscriptEntryCount(entries)
-	if err != nil {
-		return TranscriptView{}, wrapError("get Transcript", string(request.EpisodeID), err)
-	}
 
-	view := TranscriptView{
+	return TranscriptView{
 		EpisodeID:  request.EpisodeID,
+		Entries:    entries,
+		NextOffset: nextOffset,
 		TotalCount: episode.EntryCount,
-	}
-	if visibleCount < len(entries) {
-		nextOffset := records[visibleCount].Position
-		view.NextOffset = &nextOffset
-		view.Entries = entries[:visibleCount]
-	} else {
-		view.NextOffset = nextRecordOffset
-		view.Entries = entries
-	}
-	return view, nil
+	}, nil
 }
 
-func validateTranscriptEntry(entry TranscriptEntry) error {
+func validateTranscriptEntryInput(entry TranscriptEntryInput) error {
 	switch entry.Kind {
 	case TranscriptEntryUser, TranscriptEntryAssistant, TranscriptEntryBranchSummary:
 		if strings.TrimSpace(entry.Text) == "" ||
-			entry.Operation != "" || entry.Path != "" || entry.Status != "" || entry.Error != "" || entry.CommitSHA != "" {
+			entry.Operation != "" || entry.Path != "" || entry.Status != "" || entry.Error != "" {
 			return fmt.Errorf("%w: invalid %s Transcript entry", ErrInvalidState, entry.Kind)
 		}
 	case TranscriptEntryMutation:
 		validOperation := entry.Operation == "edit" || entry.Operation == "write"
 		validStatus := entry.Status == "success" || entry.Status == "failure"
 		validError := entry.Status == "failure" || entry.Error == ""
-		if !validOperation || strings.TrimSpace(entry.Path) == "" || !validStatus || !validError || entry.Text != "" || entry.CommitSHA != "" {
+		if !validOperation || strings.TrimSpace(entry.Path) == "" || !validStatus || !validError || entry.Text != "" {
 			return fmt.Errorf("%w: invalid mutation Transcript entry", ErrInvalidState)
 		}
 		if utf8.RuneCountInString(entry.Error) > maxMutationErrorCharacters {
 			return fmt.Errorf("%w: mutation error exceeds %d Unicode characters", ErrInvalidState, maxMutationErrorCharacters)
 		}
-	case TranscriptEntryCommit:
+	default:
+		return fmt.Errorf("%w: unsupported Transcript entry input kind %q", ErrInvalidState, entry.Kind)
+	}
+	return nil
+}
+
+func validateTranscriptEntry(entry TranscriptEntry) error {
+	if entry.Kind == TranscriptEntryCommit {
 		if strings.TrimSpace(entry.CommitSHA) == "" && strings.TrimSpace(entry.Text) == "" {
 			return fmt.Errorf("%w: invalid commit Transcript entry", ErrInvalidState)
 		}
 		if entry.Operation != "" || entry.Status != "" || entry.Error != "" {
 			return fmt.Errorf("%w: invalid commit Transcript entry", ErrInvalidState)
 		}
-	default:
-		return fmt.Errorf("%w: unsupported Transcript entry kind %q", ErrInvalidState, entry.Kind)
+		return nil
 	}
-	return nil
+	if entry.CommitSHA != "" {
+		return fmt.Errorf("%w: invalid %s Transcript entry", ErrInvalidState, entry.Kind)
+	}
+	return validateTranscriptEntryInput(TranscriptEntryInput{
+		Kind:      entry.Kind,
+		Text:      entry.Text,
+		Operation: entry.Operation,
+		Path:      entry.Path,
+		Status:    entry.Status,
+		Error:     entry.Error,
+	})
 }
 
 type entryMeta struct {
@@ -160,9 +150,9 @@ type entryMeta struct {
 	CommitSHA string `json:"commit_sha,omitempty"`
 }
 
-func encodeTranscriptEntries(entries []TranscriptEntry) ([]store.EpisodeEntryRecord, error) {
-	records := make([]store.EpisodeEntryRecord, len(entries))
-	for position, entry := range entries {
+func encodeTranscriptEntries(inputs []TranscriptEntryInput, commits []preparedCommit) ([]store.EpisodeEntryRecord, error) {
+	records := make([]store.EpisodeEntryRecord, 0, len(inputs)+len(commits))
+	for position, entry := range inputs {
 		var (
 			text string
 			meta entryMeta
@@ -182,31 +172,44 @@ func encodeTranscriptEntries(entries []TranscriptEntry) ([]store.EpisodeEntryRec
 				parts = append(parts, entry.Error)
 			}
 			text = strings.Join(parts, " ")
-		case TranscriptEntryCommit:
-			meta = entryMeta{
-				CommitSHA: entry.CommitSHA,
-				Path:      entry.Path,
-			}
-			text = entry.Text
 		}
 
-		metaJSON := "{}"
-		if meta != (entryMeta{}) {
-			encoded, err := json.Marshal(meta)
-			if err != nil {
-				return nil, err
-			}
-			metaJSON = string(encoded)
+		metaJSON, err := marshalEntryMeta(meta)
+		if err != nil {
+			return nil, err
 		}
-
-		records[position] = store.EpisodeEntryRecord{
+		records = append(records, store.EpisodeEntryRecord{
 			Position: position,
 			Kind:     string(entry.Kind),
 			Text:     text,
 			MetaJSON: metaJSON,
+		})
+	}
+
+	for _, c := range commits {
+		metaJSON, err := marshalEntryMeta(entryMeta{CommitSHA: c.sha})
+		if err != nil {
+			return nil, err
 		}
+		records = append(records, store.EpisodeEntryRecord{
+			Position: len(records),
+			Kind:     string(TranscriptEntryCommit),
+			Text:     c.subject,
+			MetaJSON: metaJSON,
+		})
 	}
 	return records, nil
+}
+
+func marshalEntryMeta(meta entryMeta) (string, error) {
+	if meta == (entryMeta{}) {
+		return "{}", nil
+	}
+	encoded, err := json.Marshal(meta)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
 }
 
 func decodeTranscriptEntries(records []store.EpisodeEntryRecord) ([]TranscriptEntry, error) {
@@ -237,23 +240,4 @@ func decodeTranscriptEntries(records []store.EpisodeEntryRecord) ([]TranscriptEn
 		entries[i] = entry
 	}
 	return entries, nil
-}
-
-func boundedTranscriptEntryCount(entries []TranscriptEntry) (int, error) {
-	totalBytes := 2
-	for index, entry := range entries {
-		encoded, err := json.Marshal(entry)
-		if err != nil {
-			return 0, err
-		}
-		separatorBytes := 0
-		if index > 0 {
-			separatorBytes = 1
-		}
-		if index > 0 && totalBytes+separatorBytes+len(encoded) > transcriptPageMaxJSONBytes {
-			return index, nil
-		}
-		totalBytes += separatorBytes + len(encoded)
-	}
-	return len(entries), nil
 }

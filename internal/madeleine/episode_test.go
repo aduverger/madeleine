@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestCreatePublishListAndMultiRepoWorkspace(t *testing.T) {
+func TestObserveTurnPublishListAndMultiRepoWorkspace(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -37,68 +37,93 @@ func TestCreatePublishListAndMultiRepoWorkspace(t *testing.T) {
 
 	started := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	ended := started.Add(5 * time.Minute)
-	req := CreateEpisodeRequest{
+	req := ObserveTurnRequest{
 		ConversationKey: ConversationKey{Harness: HarnessAGY, ExternalID: "conv-multi"},
-		BoundaryCursor:  "step-42",
-		StartedAt:       started,
-		EndedAt:         ended,
-		Entries: []TranscriptEntry{
-			{Kind: TranscriptEntryUser, Text: "Update shared contract across repo A and repo B"},
-			{Kind: TranscriptEntryAssistant, Text: "Using strict schema versioning to avoid wire breaks"},
-			{Kind: TranscriptEntryMutation, Operation: "edit", Path: "a.go", Status: "success"},
-			{Kind: TranscriptEntryCommit, CommitSHA: shaA2, Text: "feat: change a"},
+		Worktrees: []TurnWorktree{
+			{RepositoryRoot: repoA, PreviousHead: shaA1},
+			{RepositoryRoot: repoB, PreviousHead: shaB1},
 		},
-		Files: []EpisodeFileInput{
-			{RepositoryRoot: repoA, Path: "a.go", BaseSHA: shaA1},
-			{RepositoryRoot: repoB, Path: "b.go", BaseSHA: shaB1},
-		},
-		Commits: []EpisodeCommitInput{
-			{RepositoryRoot: repoA, SHA: shaA2},
-			{RepositoryRoot: repoB, SHA: shaB2},
+		Slice: &TurnSlice{
+			BoundaryCursor: "step-42",
+			StartedAt:      started,
+			EndedAt:        ended,
+			Entries: []TranscriptEntryInput{
+				{Kind: TranscriptEntryUser, Text: "Update shared contract across repo A and repo B"},
+				{Kind: TranscriptEntryAssistant, Text: "Using strict schema versioning to avoid wire breaks"},
+				{Kind: TranscriptEntryMutation, Operation: "edit", Path: "a.go", Status: "success"},
+			},
+			Files: []EpisodeFileInput{
+				{RepositoryRoot: repoA, Path: "a.go"},
+				{RepositoryRoot: repoB, Path: "b.go"},
+			},
 		},
 	}
 
-	first, err := service.CreateEpisode(ctx, req)
+	first, err := service.ObserveTurn(ctx, req)
 	if err != nil {
-		t.Fatalf("CreateEpisode: %v", err)
+		t.Fatalf("ObserveTurn: %v", err)
 	}
-	if !first.Created || len(first.Episode.Files) != 2 || len(first.Episode.Commits) != 2 {
+	if !first.Created || first.Episode == nil || len(first.Episode.Files) != 2 || len(first.Episode.Commits) != 2 {
 		t.Fatalf("first = %#v", first)
+	}
+	if first.CurrentHeadByWorktree[repoA] != shaA2 || first.CurrentHeadByWorktree[repoB] != shaB2 {
+		t.Fatalf("CurrentHeadByWorktree = %#v", first.CurrentHeadByWorktree)
 	}
 
 	// Idempotent retry on same (conversation_id, boundary_cursor).
-	second, err := service.CreateEpisode(ctx, req)
+	second, err := service.ObserveTurn(ctx, req)
 	if err != nil {
-		t.Fatalf("idempotent CreateEpisode: %v", err)
+		t.Fatalf("idempotent ObserveTurn: %v", err)
 	}
-	if second.Created || second.Episode.ID != first.Episode.ID {
+	if second.Created || second.Episode == nil || second.Episode.ID != first.Episode.ID {
 		t.Fatalf("second = %#v, want existing episode %s", second, first.Episode.ID)
 	}
 
-	// Pending queue returns oldest-first globally with entries.
-	pending, err := service.ListPendingEpisodes(ctx, ListPendingRequest{})
+	// Pending queue returns oldest-first globally with 3 input entries + 2 auto-appended commit entries.
+	pending, err := service.ListPendingEpisodes(ctx, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pending) != 1 || pending[0].Episode.ID != first.Episode.ID || len(pending[0].Entries) != 4 {
+	if len(pending) != 1 || pending[0].Episode.ID != first.Episode.ID || len(pending[0].Entries) != 5 {
 		t.Fatalf("pending = %#v", pending)
+	}
+	if pending[0].Entries[3].Kind != TranscriptEntryCommit || pending[0].Entries[3].CommitSHA != shaA2 {
+		t.Fatalf("expected auto-appended commit entry for repoA, got %#v", pending[0].Entries[3])
+	}
+
+	// Auto-appended commit subjects are FTS5-searchable, and callers cannot submit commit entries directly.
+	commitSearch, err := service.GetTranscript(ctx, TranscriptRequest{
+		EpisodeID: first.Episode.ID,
+		Query:     "change b",
+	})
+	if err != nil || len(commitSearch.Entries) == 0 || commitSearch.Entries[len(commitSearch.Entries)-1].Kind != TranscriptEntryCommit {
+		t.Fatalf("commit subject FTS search = (%#v, %v)", commitSearch, err)
+	}
+	if _, err := service.RecordCheckpoint(ctx, RecordCheckpointRequest{
+		ConversationKey: req.ConversationKey,
+		Slice: &TurnSlice{
+			BoundaryCursor: "bad-commit-entry",
+			Entries:        []TranscriptEntryInput{{Kind: TranscriptEntryCommit, Text: "manual commit"}},
+			Files:          []EpisodeFileInput{{RepositoryRoot: repoA, Path: "a.go"}},
+		},
+	}); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("commit entry input error = %v, want ErrInvalidState", err)
 	}
 
 	// Validation errors on publish.
-	if _, err := service.PublishEpisodeSummary(ctx, PublishEpisodeRequest{
-		EpisodeID: first.Episode.ID,
-		L1:        strings.Repeat("a", maxL1Characters+1),
-		L2:        "Valid L2",
-	}); !errors.Is(err, ErrInvalidState) {
+	if _, err := service.PublishEpisodeSummary(
+		ctx, first.Episode.ID, strings.Repeat("a", maxL1Characters+1), "Valid L2",
+	); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("oversized L1 error = %v, want ErrInvalidState", err)
 	}
 
 	// Publish summary.
-	published, err := service.PublishEpisodeSummary(ctx, PublishEpisodeRequest{
-		EpisodeID: first.Episode.ID,
-		L1:        "Aligned wire contract across repo A and repo B.",
-		L2:        "Detailed rationale for strict schema versioning across both repos.",
-	})
+	published, err := service.PublishEpisodeSummary(
+		ctx,
+		first.Episode.ID,
+		"Aligned wire contract across repo A and repo B.",
+		"Detailed rationale for strict schema versioning across both repos.",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,24 +132,23 @@ func TestCreatePublishListAndMultiRepoWorkspace(t *testing.T) {
 	}
 
 	// Idempotent publish with identical summaries succeeds; different summaries return ErrConflict.
-	if _, err := service.PublishEpisodeSummary(ctx, PublishEpisodeRequest{
-		EpisodeID: first.Episode.ID,
-		L1:        "Aligned wire contract across repo A and repo B.",
-		L2:        "Detailed rationale for strict schema versioning across both repos.",
-	}); err != nil {
+	if _, err := service.PublishEpisodeSummary(
+		ctx,
+		first.Episode.ID,
+		"Aligned wire contract across repo A and repo B.",
+		"Detailed rationale for strict schema versioning across both repos.",
+	); err != nil {
 		t.Fatalf("idempotent publish: %v", err)
 	}
-	if _, err := service.PublishEpisodeSummary(ctx, PublishEpisodeRequest{
-		EpisodeID: first.Episode.ID,
-		L1:        "Different L1",
-		L2:        "Different L2",
-	}); !errors.Is(err, ErrConflict) {
+	if _, err := service.PublishEpisodeSummary(
+		ctx, first.Episode.ID, "Different L1", "Different L2",
+	); !errors.Is(err, ErrConflict) {
 		t.Fatalf("conflicting publish error = %v, want ErrConflict", err)
 	}
 
 	// Land only repo A; repo B stays unlanded.
 	setOriginHead(t, repoA, "main", shaA2)
-	recA, err := service.ReconcileRepository(ctx, ReconcileRepositoryRequest{RepositoryRoot: repoA})
+	recA, err := service.ReconcileRepository(ctx, repoA, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,11 +157,11 @@ func TestCreatePublishListAndMultiRepoWorkspace(t *testing.T) {
 	}
 
 	// GetEpisode works directly by episode_id without cwd repo and labels files by repository.
-	detail, err := service.GetEpisode(ctx, EpisodeRequest{EpisodeID: first.Episode.ID})
+	detail, err := service.GetEpisode(ctx, first.Episode.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(detail.Files) != 2 || detail.EntryCount != 4 {
+	if len(detail.Files) != 2 || detail.EntryCount != 5 {
 		t.Fatalf("detail = %#v", detail)
 	}
 	landedByLabel := make(map[string]bool)
@@ -153,11 +177,11 @@ func TestCreatePublishListAndMultiRepoWorkspace(t *testing.T) {
 
 	// Checkout base commit on repo B: b.go must NOT be exposed because repo A landing must not leak B paths.
 	git(t, repoB, "checkout", shaB1)
-	ctxB, err := service.ContextForPaths(ctx, ContextRequest{RepositoryRoot: repoB, Paths: []string{"b.go"}})
+	ctxB, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repoB, Path: "b.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ctxB) != 1 || len(ctxB[0].Episodes) != 0 {
+	if len(ctxB.Episodes) != 0 {
 		t.Fatalf("repo B on base should have 0 episodes, got %#v", ctxB)
 	}
 }
@@ -168,6 +192,7 @@ func TestTranscriptSearchNeighborsAndPaging(t *testing.T) {
 	ctx := context.Background()
 	repo := newTestGitRepository(t, "")
 	writeRepoFile(t, repo, "a.go", "package a\n")
+	commitRepo(t, repo, "base", "2026-01-01T00:00:00Z")
 
 	service, err := Open(ctx, Options{Home: t.TempDir()})
 	if err != nil {
@@ -175,28 +200,33 @@ func TestTranscriptSearchNeighborsAndPaging(t *testing.T) {
 	}
 	defer service.Close()
 
-	entries := make([]TranscriptEntry, 60)
+	entries := make([]TranscriptEntryInput, 60)
 	for i := range entries {
 		text := "ordinary discussion turn"
 		if i == 25 {
 			text = "selected circuit-breaker threshold because upstream rate-limits burst traffic"
 		}
-		entries[i] = TranscriptEntry{Kind: TranscriptEntryAssistant, Text: text}
+		entries[i] = TranscriptEntryInput{Kind: TranscriptEntryAssistant, Text: text}
 	}
 
-	created, err := service.CreateEpisode(ctx, CreateEpisodeRequest{
+	cp, err := service.RecordCheckpoint(ctx, RecordCheckpointRequest{
 		ConversationKey: ConversationKey{Harness: HarnessPi, ExternalID: "conv-transcript"},
-		BoundaryCursor:  "b1",
-		Entries:         entries,
-		Files:           []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "b1",
+			Entries:        entries,
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !cp.Created || cp.Episode == nil {
+		t.Fatalf("RecordCheckpoint = %#v", cp)
+	}
 
 	// Query search returns matched entry 25 plus +/-1 neighbors (24, 25, 26).
 	searched, err := service.GetTranscript(ctx, TranscriptRequest{
-		EpisodeID: created.Episode.ID,
+		EpisodeID: cp.Episode.ID,
 		Query:     "circuit-breaker threshold",
 	})
 	if err != nil {
@@ -210,14 +240,14 @@ func TestTranscriptSearchNeighborsAndPaging(t *testing.T) {
 	}
 
 	// Paged retrieval returns first 50, then remaining 10.
-	page1, err := service.GetTranscript(ctx, TranscriptRequest{EpisodeID: created.Episode.ID, Offset: 0})
+	page1, err := service.GetTranscript(ctx, TranscriptRequest{EpisodeID: cp.Episode.ID, Offset: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(page1.Entries) != 50 || page1.NextOffset == nil || *page1.NextOffset != 50 || page1.TotalCount != 60 {
 		t.Fatalf("page1 = len:%d next:%v total:%d", len(page1.Entries), page1.NextOffset, page1.TotalCount)
 	}
-	page2, err := service.GetTranscript(ctx, TranscriptRequest{EpisodeID: created.Episode.ID, Offset: *page1.NextOffset})
+	page2, err := service.GetTranscript(ctx, TranscriptRequest{EpisodeID: cp.Episode.ID, Offset: *page1.NextOffset})
 	if err != nil {
 		t.Fatal(err)
 	}

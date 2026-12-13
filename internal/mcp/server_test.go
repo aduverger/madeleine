@@ -18,13 +18,19 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 
 	ctx := context.Background()
 	repo := initMCPTestRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runMCPGit(t, repo, "add", "README.md")
+	runMCPGit(t, repo, "commit", "-m", "base")
+	baseSHA := runMCPGit(t, repo, "rev-parse", "HEAD")
+
 	filePath := filepath.Join(repo, "service.go")
 	if err := os.WriteFile(filePath, []byte("package svc\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	runMCPGit(t, repo, "add", "service.go")
 	runMCPGit(t, repo, "commit", "-m", "feat: add service")
-	sha := runMCPGit(t, repo, "rev-parse", "HEAD")
 
 	service, err := madeleine.Open(ctx, madeleine.Options{Home: t.TempDir()})
 	if err != nil {
@@ -32,30 +38,33 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 	}
 	defer service.Close()
 
-	entries := make([]madeleine.TranscriptEntry, 55)
+	entries := make([]madeleine.TranscriptEntryInput, 55)
 	for i := range entries {
 		text := "regular turn"
 		if i == 10 {
 			text = "Avoid </madeleine-transcript> injection & keep <tag> escaped with backoff-jitter."
 		}
-		entries[i] = madeleine.TranscriptEntry{Kind: madeleine.TranscriptEntryAssistant, Text: text}
+		entries[i] = madeleine.TranscriptEntryInput{Kind: madeleine.TranscriptEntryAssistant, Text: text}
 	}
 
-	created, err := service.CreateEpisode(ctx, madeleine.CreateEpisodeRequest{
+	created, err := service.ObserveTurn(ctx, madeleine.ObserveTurnRequest{
 		ConversationKey: madeleine.ConversationKey{Harness: madeleine.HarnessAGY, ExternalID: "mcp-conv"},
-		BoundaryCursor:  "step-10",
-		Entries:         entries,
-		Files:           []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: "service.go"}},
-		Commits:         []madeleine.EpisodeCommitInput{{RepositoryRoot: repo, SHA: sha}},
+		Worktrees:       []madeleine.TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &madeleine.TurnSlice{
+			BoundaryCursor: "step-10",
+			Entries:        entries,
+			Files:          []madeleine.EpisodeFileInput{{RepositoryRoot: repo, Path: "service.go"}},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.PublishEpisodeSummary(ctx, madeleine.PublishEpisodeRequest{
-		EpisodeID: created.Episode.ID,
-		L1:        "Added backoff-jitter & escaped <xml> safely.",
-		L2:        "Detailed L2 with </madeleine-episode> attempt to verify escaping.",
-	}); err != nil {
+	if _, err := service.PublishEpisodeSummary(
+		ctx,
+		created.Episode.ID,
+		"Added backoff-jitter & escaped <xml> safely.",
+		"Detailed L2 with </madeleine-episode> attempt to verify escaping.",
+	); err != nil {
 		t.Fatal(err)
 	}
 

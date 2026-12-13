@@ -27,11 +27,11 @@ type rawToolCall struct {
 	Args map[string]json.RawMessage `json:"args"`
 }
 
-type TranscriptSlice struct {
+type transcriptSlice struct {
 	LastStepIndex int
 	StartedAt     time.Time
 	EndedAt       time.Time
-	Entries       []madeleine.TranscriptEntry
+	Entries       []madeleine.TranscriptEntryInput
 	MutatedPaths  []string
 }
 
@@ -46,24 +46,24 @@ type rawStepHeader struct {
 	Type      string `json:"type"`
 }
 
-func ExtractSlice(transcriptPath string, afterStepIndex, upToStepIndex int) (TranscriptSlice, error) {
+func extractSlice(transcriptPath string, afterStepIndex, upToStepIndex int) (transcriptSlice, error) {
 	if strings.TrimSpace(transcriptPath) == "" {
-		return TranscriptSlice{LastStepIndex: afterStepIndex}, nil
+		return transcriptSlice{LastStepIndex: afterStepIndex}, nil
 	}
 
 	steps, err := readTranscriptStepsInRange(transcriptPath, afterStepIndex, upToStepIndex)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return TranscriptSlice{LastStepIndex: afterStepIndex}, nil
+			return transcriptSlice{LastStepIndex: afterStepIndex}, nil
 		}
-		return TranscriptSlice{}, err
+		return transcriptSlice{}, err
 	}
 
 	return extractSliceFromSteps(steps, afterStepIndex, upToStepIndex), nil
 }
 
-func extractSliceFromSteps(steps []rawStep, afterStepIndex, upToStepIndex int) TranscriptSlice {
-	slice := TranscriptSlice{LastStepIndex: afterStepIndex}
+func extractSliceFromSteps(steps []rawStep, afterStepIndex, upToStepIndex int) transcriptSlice {
+	slice := transcriptSlice{LastStepIndex: afterStepIndex}
 	seenPaths := make(map[string]bool)
 
 	for _, step := range steps {
@@ -93,14 +93,14 @@ func extractSliceFromSteps(steps []rawStep, afterStepIndex, upToStepIndex int) T
 			if text == "" || text == "/compact" {
 				continue
 			}
-			slice.Entries = append(slice.Entries, madeleine.TranscriptEntry{
+			slice.Entries = append(slice.Entries, madeleine.TranscriptEntryInput{
 				Kind: madeleine.TranscriptEntryUser,
 				Text: text,
 			})
 		case "PLANNER_RESPONSE":
 			text := cleanVisibleText(step.Content)
 			if text != "" {
-				slice.Entries = append(slice.Entries, madeleine.TranscriptEntry{
+				slice.Entries = append(slice.Entries, madeleine.TranscriptEntryInput{
 					Kind: madeleine.TranscriptEntryAssistant,
 					Text: text,
 				})
@@ -114,7 +114,7 @@ func extractSliceFromSteps(steps []rawStep, afterStepIndex, upToStepIndex int) T
 				if targetPath == "" {
 					continue
 				}
-				slice.Entries = append(slice.Entries, madeleine.TranscriptEntry{
+				slice.Entries = append(slice.Entries, madeleine.TranscriptEntryInput{
 					Kind:      madeleine.TranscriptEntryMutation,
 					Operation: op,
 					Path:      targetPath,
@@ -133,7 +133,7 @@ func extractSliceFromSteps(steps []rawStep, afterStepIndex, upToStepIndex int) T
 	return slice
 }
 
-func FindCheckpointsAfter(transcriptPath string, afterStepIndex int) ([]int, error) {
+func findCheckpointsAfter(transcriptPath string, afterStepIndex int) ([]int, error) {
 	if strings.TrimSpace(transcriptPath) == "" {
 		return nil, nil
 	}

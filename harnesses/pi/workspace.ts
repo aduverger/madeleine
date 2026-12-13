@@ -5,33 +5,23 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import type { ReconcileResult, Repository } from "./rpc.ts";
+import type { ReconcileResult, TurnWorktree } from "./rpc.ts";
 
 const execFileAsync = promisify(execFile);
 const gitTimeoutMs = 2_000;
 const unicodeSpaces = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
 export interface WorkspaceClient {
-  resolveRepository(path: string, signal?: AbortSignal): Promise<Repository>;
   reconcileRepository(repositoryRoot: string, batchLimit?: number, signal?: AbortSignal): Promise<ReconcileResult>;
 }
 
 export interface WorktreeInfo {
-  repositoryID: string;
   worktreeRoot: string;
   lastHeadSHA?: string;
 }
 
-export interface GitCommitDelta {
-  sha: string;
-  authorDate: string;
-  committerDate: string;
-  subject: string;
-}
-
 export interface GitRunner {
   headSHA(worktreeRoot: string): Promise<string | undefined>;
-  commitsBetween(worktreeRoot: string, oldSHA: string | undefined, newSHA: string, limit: number): Promise<GitCommitDelta[]>;
 }
 
 export class WorkspaceTracker {
@@ -58,7 +48,6 @@ export class WorkspaceTracker {
 
   async resolveForPath(
     targetPath: string,
-    signal?: AbortSignal,
     reconcileSignal?: AbortSignal,
   ): Promise<WorktreeInfo | undefined> {
     const root = await this.findWorktreeRoot(targetPath);
@@ -67,44 +56,28 @@ export class WorkspaceTracker {
     const cached = this.worktrees.get(root);
     if (cached) return cached;
 
-    let repo: Repository;
-    try {
-      repo = await this.client.resolveRepository(root, signal);
-    } catch {
-      return undefined;
-    }
-
-    const canonicalRoot = repo.worktree_root;
-    const existing = this.worktrees.get(canonicalRoot);
-    if (existing) {
-      this.worktrees.set(root, existing);
-      return existing;
-    }
-
-    const lastHeadSHA = await this.git.headSHA(canonicalRoot);
+    const lastHeadSHA = await this.git.headSHA(root);
     const info: WorktreeInfo = {
-      repositoryID: repo.id,
-      worktreeRoot: canonicalRoot,
+      worktreeRoot: root,
       lastHeadSHA,
     };
-    this.worktrees.set(canonicalRoot, info);
     this.worktrees.set(root, info);
 
-    if (!this.reconciledWorktrees.has(canonicalRoot)) {
-      this.reconciledWorktrees.add(canonicalRoot);
-      void this.client.reconcileRepository(canonicalRoot, 25, reconcileSignal).catch(() => undefined);
+    if (!this.reconciledWorktrees.has(root)) {
+      this.reconciledWorktrees.add(root);
+      void this.client.reconcileRepository(root, 25, reconcileSignal).catch(() => undefined);
     }
     return info;
   }
 
-  async markPathTouched(targetPath: string, signal?: AbortSignal, reconcileSignal?: AbortSignal): Promise<WorktreeInfo | undefined> {
-    const info = await this.resolveForPath(targetPath, signal, reconcileSignal);
+  async markPathTouched(targetPath: string, reconcileSignal?: AbortSignal): Promise<WorktreeInfo | undefined> {
+    const info = await this.resolveForPath(targetPath, reconcileSignal);
     if (info) this.touchedThisTurn.add(info.worktreeRoot);
     return info;
   }
 
   markAllKnownTouched(extraPath?: string): void {
-    for (const info of this.uniqueWorktrees()) {
+    for (const info of this.worktrees.values()) {
       this.touchedThisTurn.add(info.worktreeRoot);
     }
     if (extraPath) this.pendingTouchPaths.add(extraPath);
@@ -122,51 +95,51 @@ export class WorkspaceTracker {
   }
 
   async refreshHeadSnapshots(): Promise<void> {
-    for (const info of this.uniqueWorktrees()) {
+    for (const info of this.worktrees.values()) {
       const head = await this.git.headSHA(info.worktreeRoot);
       if (head) info.lastHeadSHA = head;
     }
   }
 
-  async checkTouchedHeadDeltas(
+  async collectChangedWorktrees(
     extraPaths: string[] = [],
-    signal?: AbortSignal,
     reconcileSignal?: AbortSignal,
-  ): Promise<Array<{ info: WorktreeInfo; oldHead?: string; newHead: string; commits: GitCommitDelta[] }>> {
+  ): Promise<TurnWorktree[]> {
     const queuedPaths = [...this.pendingTouchPaths, ...extraPaths];
     this.pendingTouchPaths.clear();
     for (const path of queuedPaths) {
-      await this.markPathTouched(path, signal, reconcileSignal);
+      await this.markPathTouched(path, reconcileSignal);
     }
 
     const roots = [...this.touchedThisTurn];
     this.touchedThisTurn.clear();
 
-    const deltas: Array<{ info: WorktreeInfo; oldHead?: string; newHead: string; commits: GitCommitDelta[] }> = [];
+    const changed: TurnWorktree[] = [];
     for (const root of roots) {
-      const info = this.worktrees.get(root) ?? (await this.resolveForPath(root, signal, reconcileSignal));
+      const info = this.worktrees.get(root) ?? (await this.resolveForPath(root, reconcileSignal));
       if (!info) continue;
 
       const currentHead = await this.git.headSHA(info.worktreeRoot);
-      if (!currentHead || currentHead === info.lastHeadSHA) continue;
+      if (!currentHead) continue;
 
-      const oldHead = info.lastHeadSHA;
+      const previousHead = info.lastHeadSHA;
       info.lastHeadSHA = currentHead;
-      const commits = await this.git.commitsBetween(info.worktreeRoot, oldHead, currentHead, 50);
-      deltas.push({ info, oldHead, newHead: currentHead, commits });
+      if (!previousHead || currentHead === previousHead) continue;
+
+      changed.push({
+        repository_root: info.worktreeRoot,
+        previous_head: previousHead,
+      });
     }
-    return deltas;
+    return changed;
   }
 
-  private uniqueWorktrees(): WorktreeInfo[] {
-    const seen = new Set<string>();
-    const result: WorktreeInfo[] = [];
-    for (const info of this.worktrees.values()) {
-      if (seen.has(info.worktreeRoot)) continue;
-      seen.add(info.worktreeRoot);
-      result.push(info);
+  applyObservedHeads(heads?: Record<string, string>): void {
+    if (!heads) return;
+    for (const [root, head] of Object.entries(heads)) {
+      const info = this.worktrees.get(root);
+      if (info && head) info.lastHeadSHA = head;
     }
-    return result;
   }
 
   private async findWorktreeRoot(targetPath: string): Promise<string | undefined> {
@@ -247,43 +220,6 @@ const defaultGitRunner: GitRunner = {
       return trimmed || undefined;
     } catch {
       return undefined;
-    }
-  },
-
-  async commitsBetween(
-    worktreeRoot: string,
-    oldSHA: string | undefined,
-    newSHA: string,
-    limit: number,
-  ): Promise<GitCommitDelta[]> {
-    const revRange = oldSHA ? `${oldSHA}..${newSHA}` : newSHA;
-    try {
-      const { stdout } = await execFileAsync(
-        "git",
-        [
-          "log",
-          "--no-merges",
-          `--max-count=${limit}`,
-          "--format=%H%x1f%aI%x1f%cI%x1f%s%x1e",
-          revRange,
-        ],
-        {
-          cwd: worktreeRoot,
-          env: sanitizedGitEnv(),
-          timeout: gitTimeoutMs,
-        },
-      );
-      return stdout
-        .split("\x1e")
-        .map((record) => record.trim())
-        .filter(Boolean)
-        .map((record) => {
-          const [sha = "", authorDate = "", committerDate = "", subject = ""] = record.split("\x1f");
-          return { sha, authorDate, committerDate, subject };
-        })
-        .filter((commit) => commit.sha.length > 0);
-    } catch {
-      return [];
     }
   },
 };

@@ -25,7 +25,6 @@
     "episode-tool.ts",
     "index.ts",
     "lifecycle.ts",
-    "render.ts",
     "rpc.ts",
     "search-tool.ts",
     "summary.ts",

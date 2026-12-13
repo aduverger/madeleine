@@ -1,17 +1,15 @@
 import {
-  fitSinglePassInput,
-  generateEpisodeSummary,
+  completeSummaryPrompt,
   selectSummaryModel,
   SummaryQueue,
-  validateSummary,
 } from "./summary.ts";
-import type { PendingEpisode } from "./rpc.ts";
+import type { PendingSummaryJob } from "./rpc.ts";
 
 function fakeModel(provider: string, id: string, contextWindow = 128_000) {
   return { id, name: id, provider, contextWindow, maxTokens: 8_192 } as any;
 }
 
-describe("summary model selection, single-pass truncation, and queue", () => {
+describe("summary model selection and queue", () => {
   it("honors MADELEINE_SUMMARY_MODEL, then provider fast/mid preference, then active model", () => {
     const opus = fakeModel("anthropic", "claude-opus-4");
     const sonnet = fakeModel("anthropic", "claude-sonnet-4");
@@ -35,25 +33,10 @@ describe("summary model selection, single-pass truncation, and queue", () => {
     );
   });
 
-  it("parses strict JSON and tolerates fenced JSON while enforcing l1 length", () => {
-    const parsed = validateSummary('```json\n{"l1":"Why we changed it.","l2":"Full brief."}\n```');
-    expect(parsed).toEqual({ l1: "Why we changed it.", l2: "Full brief." });
-    expect(() =>
-      validateSummary(JSON.stringify({ l1: "a".repeat(401), l2: "brief" })),
-    ).toThrow(/400 Unicode characters/);
-  });
-
-  it("applies single-pass head+tail truncation when an extreme slice exceeds the window", () => {
-    const huge = `HEAD_MARKER ${"x".repeat(60_000)} TAIL_MARKER`;
-    const fitted = fitSinglePassInput(huge, 3_000);
-    expect(fitted).toContain("HEAD_MARKER");
-    expect(fitted).toContain("TAIL_MARKER");
-    expect(fitted).toContain("middle of oversized episode truncated");
-  });
-
-  it("drains pending episodes sequentially oldest-first and aborts cleanly on stop()", async () => {
-    const published: Array<{ id: string; l1: string }> = [];
-    const pending: PendingEpisode[] = [
+  it("drains pending episodes using Go-built prompts and forwards raw responses to Go for validation", async () => {
+    const published: Array<{ id: string; rawResponse: string }> = [];
+    const seenPrompts: string[] = [];
+    const pending: PendingSummaryJob[] = [
       {
         episode: {
           id: "ep-1",
@@ -63,13 +46,13 @@ describe("summary model selection, single-pass truncation, and queue", () => {
           boundary_cursor: "b1",
           compaction_epoch: 0,
           summary_status: "pending",
-          files: [{ repository_id: "r1", path: "a.ts", landed: false }],
+          files: [{ path: "a.ts", landed: false }],
           entry_count: 1,
           started_at: "2026-01-01T00:00:00Z",
           ended_at: "2026-01-01T00:01:00Z",
           created_at: "2026-01-01T00:01:00Z",
         },
-        entries: [{ kind: "user", text: "Fix race condition" }],
+        prompt: "Prebuilt Go summary prompt for ep-1",
       },
     ];
 
@@ -77,35 +60,38 @@ describe("summary model selection, single-pass truncation, and queue", () => {
       async listPendingEpisodes() {
         return pending;
       },
-      async publishEpisode(id: string, l1: string, l2: string) {
-        published.push({ id, l1 });
-        return { ...pending[0]!.episode, summary_status: "published" as const, l1, l2 };
+      async publishEpisodeSummary(id: string, rawResponse: string) {
+        published.push({ id, rawResponse });
+        return { ...pending[0]!.episode, summary_status: "published" as const };
       },
     };
 
+    const rawJSON = JSON.stringify({ l1: "Fixed race.", l2: "Brief." });
     const model = fakeModel("anthropic", "claude-sonnet-4");
     const ctx = {
       model,
       modelRegistry: {
         getAvailable: () => [model],
         hasConfiguredAuth: () => true,
-        async complete() {
+        async complete(_model: unknown, req: any) {
+          seenPrompts.push(req.messages[0].content[0].text);
           return {
             role: "assistant",
             stopReason: "stop",
-            content: [{ type: "text", text: JSON.stringify({ l1: "Fixed race.", l2: "Brief." }) }],
+            content: [{ type: "text", text: rawJSON }],
           };
         },
       },
     } as any;
 
-    const summary = await generateEpisodeSummary("test input", ctx);
-    expect(summary.l1).toBe("Fixed race.");
+    const direct = await completeSummaryPrompt("direct prompt", ctx);
+    expect(direct).toBe(rawJSON);
 
     const queue = new SummaryQueue(client);
     queue.enqueueDrain(ctx);
     await queue.waitForIdle();
-    expect(published).toEqual([{ id: "ep-1", l1: "Fixed race." }]);
+    expect(seenPrompts).toContain("Prebuilt Go summary prompt for ep-1");
+    expect(published).toEqual([{ id: "ep-1", rawResponse: rawJSON }]);
 
     // Already attempted in this runtime: second drain does not re-summarize.
     queue.enqueueDrain(ctx);
@@ -116,7 +102,7 @@ describe("summary model selection, single-pass truncation, and queue", () => {
 
   it("retries an episode aborted by stop() (e.g., /new or /resume) on the next drain", async () => {
     const published: string[] = [];
-    const pending: PendingEpisode[] = [
+    const pending: PendingSummaryJob[] = [
       {
         episode: {
           id: "ep-aborted",
@@ -126,13 +112,13 @@ describe("summary model selection, single-pass truncation, and queue", () => {
           boundary_cursor: "b1",
           compaction_epoch: 0,
           summary_status: "pending",
-          files: [{ repository_id: "r1", path: "a.ts", landed: false }],
+          files: [{ path: "a.ts", landed: false }],
           entry_count: 1,
           started_at: "2026-01-01T00:00:00Z",
           ended_at: "2026-01-01T00:01:00Z",
           created_at: "2026-01-01T00:01:00Z",
         },
-        entries: [{ kind: "user", text: "Fix bug" }],
+        prompt: "Prebuilt prompt for ep-aborted",
       },
     ];
 
@@ -140,9 +126,9 @@ describe("summary model selection, single-pass truncation, and queue", () => {
       async listPendingEpisodes() {
         return pending;
       },
-      async publishEpisode(id: string, l1: string, l2: string) {
+      async publishEpisodeSummary(id: string) {
         published.push(id);
-        return { ...pending[0]!.episode, summary_status: "published" as const, l1, l2 };
+        return { ...pending[0]!.episode, summary_status: "published" as const };
       },
     };
 

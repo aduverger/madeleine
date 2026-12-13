@@ -20,16 +20,11 @@ describe("WorkspaceTracker", () => {
       await writeFile(fileA2, "2\n");
       const realRepoA = await realpath(repoA);
 
-      const resolveCalls: string[] = [];
       const reconcileCalls: string[] = [];
       const client: WorkspaceClient = {
-        async resolveRepository(path) {
-          resolveCalls.push(path);
-          return { id: "repo-a-id", worktree_root: realRepoA, git_common_dir: join(realRepoA, ".git") };
-        },
         async reconcileRepository(path) {
           reconcileCalls.push(path);
-          return { repository_id: "repo-a-id", checked: 0, landed: 0 };
+          return { checked: 0, landed: 0 };
         },
       };
 
@@ -38,30 +33,23 @@ describe("WorkspaceTracker", () => {
         async headSHA() {
           return head;
         },
-        async commitsBetween() {
-          return [{ sha: "sha-2", authorDate: "2026-01-02T00:00:00Z", committerDate: "2026-01-02T00:00:00Z", subject: "feat: two" }];
-        },
       };
 
       const tracker = new WorkspaceTracker(client, git);
 
       expect(await tracker.resolveForPath(nonGitFile)).toBeUndefined();
-      expect(resolveCalls).toHaveLength(0);
+      expect(reconcileCalls).toHaveLength(0);
 
       const info1 = await tracker.resolveForPath(fileA1);
       const info2 = await tracker.resolveForPath(fileA2);
-      expect(info1?.repositoryID).toBe("repo-a-id");
-      expect(info2?.repositoryID).toBe("repo-a-id");
-      expect(resolveCalls).toHaveLength(1);
+      expect(info1?.worktreeRoot).toBe(realRepoA);
+      expect(info2?.worktreeRoot).toBe(realRepoA);
       expect(reconcileCalls).toEqual([realRepoA]);
 
       await tracker.markPathTouched(fileA1);
       head = "sha-2";
-      const deltas = await tracker.checkTouchedHeadDeltas();
-      expect(deltas).toHaveLength(1);
-      expect(deltas[0]?.oldHead).toBe("sha-1");
-      expect(deltas[0]?.newHead).toBe("sha-2");
-      expect(deltas[0]?.commits).toHaveLength(1);
+      const changed = await tracker.collectChangedWorktrees();
+      expect(changed).toEqual([{ repository_root: realRepoA, previous_head: "sha-1" }]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

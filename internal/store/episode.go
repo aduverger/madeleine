@@ -7,57 +7,47 @@ import (
 	"time"
 )
 
+const selectEpisodeQuery = `
+	SELECT e.id, e.conversation_id, c.harness, c.external_id, e.boundary_cursor,
+	       e.compaction_epoch, e.summary_status, e.l1, e.l2,
+	       e.started_at, e.ended_at, e.created_at, e.published_at
+	FROM episodes e
+	JOIN conversations c ON c.id = e.conversation_id`
+
 func (tx *Tx) FindEpisodeByBoundary(ctx context.Context, conversationID, boundaryCursor string) (EpisodeRecord, bool, error) {
-	return loadEpisodeByQuery(ctx, tx.tx, `
-		SELECT e.id, e.conversation_id, e.harness, c.external_id, e.boundary_cursor,
-		       e.compaction_epoch, e.summary_status, e.l1, e.l2,
-		       e.started_at, e.ended_at, e.created_at, e.published_at
-		FROM episodes e
-		JOIN conversations c ON c.id = e.conversation_id
-		WHERE e.conversation_id = ? AND e.boundary_cursor = ?`,
+	return loadEpisodeByQuery(ctx, tx.tx,
+		selectEpisodeQuery+" WHERE e.conversation_id = ? AND e.boundary_cursor = ?",
 		conversationID, boundaryCursor,
 	)
 }
 
-func (db *DB) GetEpisodeDetail(ctx context.Context, episodeID string) (EpisodeRecord, bool, error) {
-	return loadEpisodeByQuery(ctx, db.db, `
-		SELECT e.id, e.conversation_id, e.harness, c.external_id, e.boundary_cursor,
-		       e.compaction_epoch, e.summary_status, e.l1, e.l2,
-		       e.started_at, e.ended_at, e.created_at, e.published_at
-		FROM episodes e
-		JOIN conversations c ON c.id = e.conversation_id
-		WHERE e.id = ?`,
-		episodeID,
-	)
+func (db *DB) GetEpisode(ctx context.Context, episodeID string) (EpisodeRecord, bool, error) {
+	return loadEpisodeByQuery(ctx, db.db, selectEpisodeQuery+" WHERE e.id = ?", episodeID)
 }
 
-func (tx *Tx) GetEpisodeByID(ctx context.Context, episodeID string) (EpisodeRecord, bool, error) {
-	return loadEpisodeByQuery(ctx, tx.tx, `
-		SELECT e.id, e.conversation_id, e.harness, c.external_id, e.boundary_cursor,
-		       e.compaction_epoch, e.summary_status, e.l1, e.l2,
-		       e.started_at, e.ended_at, e.created_at, e.published_at
-		FROM episodes e
-		JOIN conversations c ON c.id = e.conversation_id
-		WHERE e.id = ?`,
-		episodeID,
-	)
+func (tx *Tx) GetEpisode(ctx context.Context, episodeID string) (EpisodeRecord, bool, error) {
+	return loadEpisodeByQuery(ctx, tx.tx, selectEpisodeQuery+" WHERE e.id = ?", episodeID)
 }
 
-func (tx *Tx) InsertEpisode(ctx context.Context, record EpisodeRecord) error {
-	_, err := tx.tx.ExecContext(ctx, `
+func (tx *Tx) SaveEpisode(
+	ctx context.Context,
+	record EpisodeRecord,
+	entries []EpisodeEntryRecord,
+	files []EpisodeFileRecord,
+	commits []EpisodeCommitRecord,
+) error {
+	if _, err := tx.tx.ExecContext(ctx, `
 		INSERT INTO episodes(
-			id, conversation_id, harness, boundary_cursor, compaction_epoch,
+			id, conversation_id, boundary_cursor, compaction_epoch,
 			summary_status, l1, l2, started_at, ended_at, created_at, published_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		record.ID, record.ConversationID, record.Harness, record.BoundaryCursor,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		record.ID, record.ConversationID, record.BoundaryCursor,
 		record.CompactionEpoch, record.SummaryStatus, nullableString(record.L1),
 		nullableString(record.L2), timestamp(record.StartedAt), timestamp(record.EndedAt),
 		timestamp(record.CreatedAt), nullableTimestamp(record.PublishedAt),
-	)
-	return err
-}
-
-func (tx *Tx) InsertEpisodeEntries(ctx context.Context, episodeID string, entries []EpisodeEntryRecord) error {
+	); err != nil {
+		return err
+	}
 	for _, entry := range entries {
 		metaJSON := entry.MetaJSON
 		if metaJSON == "" {
@@ -66,29 +56,25 @@ func (tx *Tx) InsertEpisodeEntries(ctx context.Context, episodeID string, entrie
 		if _, err := tx.tx.ExecContext(ctx, `
 			INSERT INTO episode_entries(episode_id, position, kind, text, meta_json)
 			VALUES (?, ?, ?, ?, ?)`,
-			episodeID, entry.Position, entry.Kind, entry.Text, metaJSON,
+			record.ID, entry.Position, entry.Kind, entry.Text, metaJSON,
 		); err != nil {
 			return err
 		}
 	}
-	return nil
-}
-
-func (tx *Tx) InsertEpisodeFiles(ctx context.Context, files []EpisodeFileRecord) error {
 	for _, file := range files {
 		landed := 0
 		if file.Landed {
 			landed = 1
 		}
 		if _, err := tx.tx.ExecContext(ctx, `
-			INSERT INTO episode_files(episode_id, repository_id, path, base_sha, landed)
-			VALUES (?, ?, ?, ?, ?)`,
-			file.EpisodeID, file.RepositoryID, file.Path, file.BaseSHA, landed,
+			INSERT INTO episode_files(episode_id, repository_id, path, landed)
+			VALUES (?, ?, ?, ?)`,
+			file.EpisodeID, file.RepositoryID, file.Path, landed,
 		); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.InsertEpisodeCommits(ctx, commits)
 }
 
 func (tx *Tx) InsertEpisodeCommits(ctx context.Context, commits []EpisodeCommitRecord) error {
@@ -292,15 +278,8 @@ func (tx *Tx) PublishEpisodeSummary(
 }
 
 func (db *DB) ListPendingEpisodes(ctx context.Context, limit int) ([]PendingEpisodeRecord, error) {
-	rows, err := db.db.QueryContext(ctx, `
-		SELECT e.id, e.conversation_id, e.harness, c.external_id, e.boundary_cursor,
-		       e.compaction_epoch, e.summary_status, e.l1, e.l2,
-		       e.started_at, e.ended_at, e.created_at, e.published_at
-		FROM episodes e
-		JOIN conversations c ON c.id = e.conversation_id
-		WHERE e.summary_status = 'pending'
-		ORDER BY e.created_at ASC, e.id ASC
-		LIMIT ?`,
+	rows, err := db.db.QueryContext(ctx,
+		selectEpisodeQuery+" WHERE e.summary_status = 'pending' ORDER BY e.created_at ASC, e.id ASC LIMIT ?",
 		limit,
 	)
 	if err != nil {
@@ -466,7 +445,7 @@ func loadEpisodeFilesBatch(ctx context.Context, q querier, episodeIDs []string) 
 		args[i] = id
 	}
 	query := `
-		SELECT episode_id, repository_id, path, base_sha, landed
+		SELECT episode_id, repository_id, path, landed
 		FROM episode_files
 		WHERE episode_id IN (` + placeholders(len(episodeIDs)) + `)
 		ORDER BY repository_id ASC, path ASC`
@@ -481,7 +460,7 @@ func loadEpisodeFilesBatch(ctx context.Context, q querier, episodeIDs []string) 
 			file   EpisodeFileRecord
 			landed int
 		)
-		if err := rows.Scan(&file.EpisodeID, &file.RepositoryID, &file.Path, &file.BaseSHA, &landed); err != nil {
+		if err := rows.Scan(&file.EpisodeID, &file.RepositoryID, &file.Path, &landed); err != nil {
 			return nil, wrapSQLiteError(err)
 		}
 		file.Landed = landed == 1

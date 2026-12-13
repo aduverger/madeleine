@@ -550,15 +550,13 @@ describe("Pi adapter v0.2 with real Madeleine Go binary", () => {
       await runtime.settle();
       await runtime.lifecycle.waitForSummaryIdle();
 
-      const pendingOrCtx = await client.contextForPaths({
-        repository_root: repo,
-        paths: ["src/chosen.ts", "src/abandoned.ts"],
-      });
-      expect(pendingOrCtx[0]?.episodes).toHaveLength(1);
-      expect(pendingOrCtx[1]?.episodes).toHaveLength(0);
+      const chosenCtx = await client.contextForPath({ repository_root: repo, path: "src/chosen.ts" });
+      const abandonedCtx = await client.contextForPath({ repository_root: repo, path: "src/abandoned.ts" });
+      expect(chosenCtx.episodes).toHaveLength(1);
+      expect(abandonedCtx.episodes).toHaveLength(0);
 
-      const tr = await client.getTranscript(pendingOrCtx[0]!.episodes[0]!.episode_id, { query: "Abandoned" });
-      expect(tr.entries).toHaveLength(0);
+      const tr = await client.getTranscript(chosenCtx.episodes[0]!.episode_id, { query: "Abandoned" });
+      expect(tr.transcript.entries).toHaveLength(0);
       await runtime.shutdown();
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -615,13 +613,14 @@ describe("Pi adapter v0.2 with real Madeleine Go binary", () => {
       await resumed.settle();
       await resumed.lifecycle.waitForSummaryIdle();
 
-      const ctxBoth = await client.contextForPaths({ repository_root: repo, paths: ["src/a.ts", "src/b.ts"] });
-      expect(ctxBoth[0]?.episodes).toHaveLength(1);
-      expect(ctxBoth[1]?.episodes).toHaveLength(1);
-      expect(ctxBoth[0]?.episodes[0]?.episode_id).not.toBe(ctxBoth[1]?.episodes[0]?.episode_id);
+      const ctxA = await client.contextForPath({ repository_root: repo, path: "src/a.ts" });
+      const ctxB = await client.contextForPath({ repository_root: repo, path: "src/b.ts" });
+      expect(ctxA.episodes).toHaveLength(1);
+      expect(ctxB.episodes).toHaveLength(1);
+      expect(ctxA.episodes[0]?.episode_id).not.toBe(ctxB.episodes[0]?.episode_id);
 
-      const epBDetail = await client.getEpisode(ctxBoth[1]!.episodes[0]!.episode_id);
-      expect(epBDetail.files.map((f) => f.path)).toEqual(["src/b.ts"]);
+      const epBDetail = await client.getEpisode(ctxB.episodes[0]!.episode_id);
+      expect(epBDetail.episode.files.map((f) => f.path)).toEqual(["src/b.ts"]);
       await resumed.shutdown();
     } finally {
       await rm(root, { recursive: true, force: true });

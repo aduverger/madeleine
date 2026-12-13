@@ -4,15 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
 func (db *DB) FindRepositoryIDByAlias(ctx context.Context, kind, value string) (string, bool, error) {
 	return findRepositoryIDByAlias(ctx, db.db, kind, value)
-}
-
-func (tx *Tx) FindRepositoryIDByAlias(ctx context.Context, kind, value string) (string, bool, error) {
-	return findRepositoryIDByAlias(ctx, tx.tx, kind, value)
 }
 
 func (db *DB) RepositoryAliases(ctx context.Context, repositoryIDs []string) ([]RepositoryAliasRecord, error) {
@@ -43,17 +40,53 @@ func (db *DB) RepositoryAliases(ctx context.Context, repositoryIDs []string) ([]
 	return records, wrapSQLiteError(rows.Err())
 }
 
-func (tx *Tx) InsertRepository(ctx context.Context, record RepositoryRecord, createdAt time.Time) error {
-	_, err := tx.tx.ExecContext(ctx,
-		"INSERT INTO repositories(id, created_at) VALUES (?, ?)", record.ID, timestamp(createdAt))
-	return err
-}
+func (tx *Tx) EnsureRepository(
+	ctx context.Context,
+	newID string,
+	aliases []RepositoryAlias,
+	createdAt time.Time,
+) (string, error) {
+	existingAliases := make(map[RepositoryAlias]bool, len(aliases))
+	var matchedID string
 
-func (tx *Tx) InsertRepositoryAlias(ctx context.Context, repositoryID, kind, value string, createdAt time.Time) error {
-	_, err := tx.tx.ExecContext(ctx, `
-		INSERT INTO repository_aliases(repository_id, kind, value, created_at)
-		VALUES (?, ?, ?, ?)`, repositoryID, kind, value, timestamp(createdAt))
-	return err
+	for _, alias := range aliases {
+		repoID, found, err := findRepositoryIDByAlias(ctx, tx.tx, alias.Kind, alias.Value)
+		if err != nil {
+			return "", err
+		}
+		if !found {
+			continue
+		}
+		existingAliases[alias] = true
+		if matchedID != "" && matchedID != repoID {
+			return "", fmt.Errorf("%w: repository aliases match different repositories", ErrConflict)
+		}
+		matchedID = repoID
+	}
+
+	ts := timestamp(createdAt)
+	repoID := matchedID
+	if repoID == "" {
+		repoID = newID
+		if _, err := tx.tx.ExecContext(ctx,
+			"INSERT INTO repositories(id, created_at) VALUES (?, ?)", repoID, ts,
+		); err != nil {
+			return "", err
+		}
+	}
+
+	for _, alias := range aliases {
+		if existingAliases[alias] {
+			continue
+		}
+		if _, err := tx.tx.ExecContext(ctx, `
+			INSERT INTO repository_aliases(repository_id, kind, value, created_at)
+			VALUES (?, ?, ?, ?)`, repoID, alias.Kind, alias.Value, ts,
+		); err != nil {
+			return "", err
+		}
+	}
+	return repoID, nil
 }
 
 type rowQuerier interface {

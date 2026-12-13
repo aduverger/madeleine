@@ -9,146 +9,59 @@ import (
 	"testing"
 )
 
-func TestResolveRepositoryNormalAndNoOrigin(t *testing.T) {
+func TestLinkedWorktreeSharesRepositoryHistory(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join(t.TempDir(), "repository with spaces")
-	if err := os.Mkdir(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	git(t, root, "init")
-	nested := filepath.Join(root, "nested", "directory")
-	if err := os.MkdirAll(nested, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	ctx := context.Background()
+	mainRoot := newTestGitRepository(t, "")
+	writeRepoFile(t, mainRoot, "README.md", "initial\n")
+	baseSHA := commitRepo(t, mainRoot, "initial", "2026-01-01T00:00:00Z")
 
-	repository, err := ResolveRepository(context.Background(), nested)
-	if err != nil {
-		t.Fatalf("ResolveRepository: %v", err)
-	}
-	wantRoot := canonicalTestPath(t, root)
-	if repository.WorktreeRoot != wantRoot {
-		t.Fatalf("worktree root = %q, want %q", repository.WorktreeRoot, wantRoot)
-	}
-	if repository.GitCommonDir != filepath.Join(wantRoot, ".git") {
-		t.Fatalf("common dir = %q, want %q", repository.GitCommonDir, filepath.Join(wantRoot, ".git"))
-	}
-	if repository.Origin != "" {
-		t.Fatalf("origin = %q, want empty", repository.Origin)
-	}
-	if repository.ID != "" {
-		t.Fatalf("repository ID = %q, want zero before persistence", repository.ID)
-	}
-}
-
-func TestResolveRepositoryPreservesTrailingSpace(t *testing.T) {
-	t.Parallel()
-
-	root := filepath.Join(t.TempDir(), "repository ")
-	if err := os.Mkdir(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	git(t, root, "init")
-
-	repository, err := ResolveRepository(context.Background(), root)
-	if err != nil {
-		t.Fatalf("ResolveRepository: %v", err)
-	}
-	wantRoot := canonicalTestPath(t, root)
-	if repository.WorktreeRoot != wantRoot {
-		t.Fatalf("worktree root = %q, want %q", repository.WorktreeRoot, wantRoot)
-	}
-	if repository.GitCommonDir != filepath.Join(wantRoot, ".git") {
-		t.Fatalf("common dir = %q, want %q", repository.GitCommonDir, filepath.Join(wantRoot, ".git"))
-	}
-}
-
-func TestResolveRepositoryOrigin(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	git(t, root, "init")
-	git(t, root, "remote", "add", "origin", "git@GitHub.COM:Owner/Repo.git")
-
-	repository, err := ResolveRepository(context.Background(), root)
-	if err != nil {
-		t.Fatalf("ResolveRepository: %v", err)
-	}
-	if repository.Origin != "github.com/Owner/Repo" {
-		t.Fatalf("origin = %q", repository.Origin)
-	}
-}
-
-func TestResolveRepositoryLocalOriginsAreOptional(t *testing.T) {
-	t.Parallel()
-
-	origins := []string{
-		"../local/repo.git",
-		"file:///absolute/path/repo.git",
-		"file://localhost/absolute/path/repo.git",
-	}
-	for _, origin := range origins {
-		t.Run(origin, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			git(t, root, "init")
-			git(t, root, "remote", "add", "origin", origin)
-
-			repository, err := ResolveRepository(context.Background(), root)
-			if err != nil {
-				t.Fatalf("ResolveRepository: %v", err)
-			}
-			if repository.Origin != "" {
-				t.Fatalf("origin = %q, want empty", repository.Origin)
-			}
-		})
-	}
-}
-
-func TestResolveRepositoryLinkedWorktree(t *testing.T) {
-	t.Parallel()
-
-	mainRoot := t.TempDir()
-	git(t, mainRoot, "init")
-	if err := os.WriteFile(filepath.Join(mainRoot, "README.md"), []byte("initial\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, mainRoot, "add", "README.md")
-	git(t, mainRoot, "-c", "user.name=Madeleine Test", "-c", "user.email=test@example.com", "commit", "-m", "initial")
+	writeRepoFile(t, mainRoot, "README.md", "updated\n")
+	commitSHA := commitRepo(t, mainRoot, "feat: update readme", "2026-01-02T00:00:00Z")
+	setOriginHead(t, mainRoot, "main", commitSHA)
 
 	linkedRoot := filepath.Join(t.TempDir(), "linked worktree")
 	git(t, mainRoot, "worktree", "add", "-b", "linked-test", linkedRoot)
 
-	mainRepository, err := ResolveRepository(context.Background(), mainRoot)
+	service, err := Open(ctx, Options{Home: t.TempDir()})
 	if err != nil {
-		t.Fatalf("resolve main worktree: %v", err)
+		t.Fatal(err)
 	}
-	linkedRepository, err := ResolveRepository(context.Background(), filepath.Join(linkedRoot, "README.md"))
-	if err != nil {
-		t.Fatalf("resolve linked worktree: %v", err)
-	}
-	if mainRepository.GitCommonDir != linkedRepository.GitCommonDir {
-		t.Fatalf("common dirs differ: %q != %q", mainRepository.GitCommonDir, linkedRepository.GitCommonDir)
-	}
-	if mainRepository.WorktreeRoot == linkedRepository.WorktreeRoot {
-		t.Fatalf("worktree roots unexpectedly equal: %q", mainRepository.WorktreeRoot)
+	defer service.Close()
+
+	created, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: ConversationKey{Harness: HarnessPi, ExternalID: "conv-wt"},
+		Worktrees:       []TurnWorktree{{RepositoryRoot: mainRoot, PreviousHead: baseSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "b1",
+			Entries:        sampleEntries("Updated README in main worktree."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: mainRoot, Path: "README.md"}},
+		},
+	})
+	if err != nil || !created.Created {
+		t.Fatalf("ObserveTurn = (%#v, %v)", created, err)
 	}
 
-	repeated, err := ResolveRepository(context.Background(), linkedRoot)
+	// Reading README.md from the linked worktree (without passing RepositoryRoot) sees the same repository history.
+	fc, err := service.ContextForPath(ctx, ContextRequest{
+		Path: filepath.Join(linkedRoot, "README.md"),
+	})
 	if err != nil {
-		t.Fatalf("repeat resolve: %v", err)
+		t.Fatalf("ContextForPath from linked worktree: %v", err)
 	}
-	if repeated.WorktreeRoot != linkedRepository.WorktreeRoot || repeated.GitCommonDir != linkedRepository.GitCommonDir {
-		t.Fatalf("repeat resolution changed facts: %#v != %#v", repeated, linkedRepository)
+	if len(fc.Episodes) != 1 || fc.Episodes[0].EpisodeID != created.Episode.ID {
+		t.Fatalf("linked worktree context = %#v, want episode %s", fc, created.Episode.ID)
 	}
-}
 
-func TestResolveRepositoryOutsideGit(t *testing.T) {
-	t.Parallel()
-
-	_, err := ResolveRepository(context.Background(), t.TempDir())
-	if !errors.Is(err, ErrNotGitRepository) {
-		t.Fatalf("error = %v, want ErrNotGitRepository", err)
+	outsideFile := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outsideFile, []byte("plain\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ContextForPath(ctx, ContextRequest{
+		Path: outsideFile,
+	}); !errors.Is(err, ErrNotGitRepository) {
+		t.Fatalf("outside git error = %v, want ErrNotGitRepository", err)
 	}
 }
 
@@ -166,17 +79,4 @@ func git(t *testing.T, directory string, args ...string) {
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, output)
 	}
-}
-
-func canonicalTestPath(t *testing.T, path string) string {
-	t.Helper()
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolved, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Clean(resolved)
 }

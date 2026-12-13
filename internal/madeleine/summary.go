@@ -16,8 +16,7 @@ const (
 	pendingFallbackNoCommits = "(summary pending)"
 )
 
-func (s *Service) ListPendingEpisodes(ctx context.Context, request ListPendingRequest) ([]PendingEpisode, error) {
-	limit := request.Limit
+func (s *Service) ListPendingEpisodes(ctx context.Context, limit int) ([]PendingEpisode, error) {
 	if limit <= 0 {
 		limit = defaultPendingLimit
 	}
@@ -62,18 +61,18 @@ func (s *Service) ListPendingEpisodes(ctx context.Context, request ListPendingRe
 	return result, nil
 }
 
-func (s *Service) PublishEpisodeSummary(ctx context.Context, request PublishEpisodeRequest) (Episode, error) {
-	if strings.TrimSpace(string(request.EpisodeID)) == "" {
+func (s *Service) PublishEpisodeSummary(ctx context.Context, episodeID EpisodeID, l1, l2 string) (Episode, error) {
+	if strings.TrimSpace(string(episodeID)) == "" {
 		return Episode{}, wrapError("publish Episode summary", "", ErrInvalidState)
 	}
-	l1, l2, err := validateEpisodeSummaries(request.L1, request.L2)
+	l1, l2, err := validateEpisodeSummaries(l1, l2)
 	if err != nil {
-		return Episode{}, wrapError("publish Episode summary", string(request.EpisodeID), err)
+		return Episode{}, wrapError("publish Episode summary", string(episodeID), err)
 	}
 
 	var updatedRecord store.EpisodeRecord
 	err = s.database.WithTransaction(ctx, func(transaction *store.Tx) error {
-		existing, found, err := transaction.GetEpisodeByID(ctx, string(request.EpisodeID))
+		existing, found, err := transaction.GetEpisode(ctx, string(episodeID))
 		if err != nil {
 			return err
 		}
@@ -98,7 +97,7 @@ func (s *Service) PublishEpisodeSummary(ctx context.Context, request PublishEpis
 		}
 
 		now := nowUTC()
-		published, err := transaction.PublishEpisodeSummary(ctx, string(request.EpisodeID), l1, l2, now)
+		published, err := transaction.PublishEpisodeSummary(ctx, string(episodeID), l1, l2, now)
 		if err != nil {
 			return err
 		}
@@ -114,12 +113,12 @@ func (s *Service) PublishEpisodeSummary(ctx context.Context, request PublishEpis
 		return nil
 	})
 	if err != nil {
-		return Episode{}, wrapError("publish Episode summary", string(request.EpisodeID), err)
+		return Episode{}, wrapError("publish Episode summary", string(episodeID), err)
 	}
 
 	labels, err := s.labelsForEpisode(ctx, updatedRecord)
 	if err != nil {
-		return Episode{}, wrapError("publish Episode summary", string(request.EpisodeID), err)
+		return Episode{}, wrapError("publish Episode summary", string(episodeID), err)
 	}
 	return episodeFromRecord(updatedRecord, labels), nil
 }
@@ -155,10 +154,8 @@ func episodeFromRecord(record store.EpisodeRecord, labels map[string]string) Epi
 	files := make([]EpisodeFileDetail, len(record.Files))
 	for i, f := range record.Files {
 		files[i] = EpisodeFileDetail{
-			RepositoryID:    RepositoryID(f.RepositoryID),
 			RepositoryLabel: labels[f.RepositoryID],
 			Path:            f.Path,
-			BaseSHA:         f.BaseSHA,
 			Landed:          f.Landed,
 		}
 	}
@@ -169,7 +166,6 @@ func episodeFromRecord(record store.EpisodeRecord, labels map[string]string) Epi
 			landedSHA = *c.LandedSHA
 		}
 		commits[i] = EpisodeCommitDetail{
-			RepositoryID:    RepositoryID(c.RepositoryID),
 			RepositoryLabel: labels[c.RepositoryID],
 			OriginalSHA:     c.OriginalSHA,
 			CurrentSHA:      c.CurrentSHA,

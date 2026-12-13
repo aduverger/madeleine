@@ -11,7 +11,7 @@ import (
 
 var (
 	ErrNotFound          = errors.New("not found")
-	ErrConflict          = errors.New("conflict")
+	ErrConflict          = store.ErrConflict
 	ErrInvalidState      = errors.New("invalid state")
 	ErrNotGitRepository  = gitcmd.ErrNotGitRepository
 	ErrOutsideRepository = repopath.ErrOutsideRepository

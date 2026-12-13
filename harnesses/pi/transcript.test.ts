@@ -3,7 +3,6 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
   extractBranchSlice,
   findCompactionEvictedLeafID,
-  renderSummaryInput,
   stripMadeleineContext,
 } from "./transcript.ts";
 
@@ -92,32 +91,10 @@ describe("transcript extraction (v0.2)", () => {
     expect(findCompactionEvictedLeafID(entries, "e3")).toBe("e2");
   });
 
-  it("strips nested madeleine-context blocks and formats summary input with files and commits", () => {
+  it("strips nested madeleine-context blocks", () => {
     expect(
       stripMadeleineContext('before <madeleine-context path="x">inner <madeleine-context>nested</madeleine-context></madeleine-context> after'),
     ).toBe("before  after");
-
-    const rendered = renderSummaryInput(
-      {
-        id: "ep-1",
-        conversation_id: "c1",
-        conversation_key: { harness: "pi", external_id: "ext-1" },
-        harness: "pi",
-        boundary_cursor: "e3",
-        compaction_epoch: 0,
-        summary_status: "pending",
-        files: [{ repository_id: "r1", repository_label: "github.com/acme/app", path: "src/a.ts", landed: false }],
-        commits: [{ repository_id: "r1", original_sha: "abcdef1234567890", current_sha: "abcdef1234567890", subject: "feat: retry" }],
-        entry_count: 1,
-        started_at: "2026-01-01T00:00:00Z",
-        ended_at: "2026-01-01T00:01:00Z",
-        created_at: "2026-01-01T00:01:00Z",
-      },
-      [{ kind: "user", text: "Add retry logic" }],
-    );
-    expect(rendered).toContain("[github.com/acme/app] src/a.ts");
-    expect(rendered).toContain("abcdef123456 feat: retry");
-    expect(rendered).toContain("[User]\nAdd retry logic");
   });
 
   it("extracts settled edit and write mutations from codemode nestedCalls with fallback paths", () => {
