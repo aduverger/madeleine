@@ -13,7 +13,7 @@ export interface FakeAction {
   stdoutBytes?: number;
   stderrBytes?: number;
   delayMs?: number;
-  contextEpisodes?: unknown[];
+  contextEpisodeIDs?: string[];
 }
 
 export interface FakeSpec {
@@ -54,16 +54,15 @@ const respond = () => {
     process.stdout.write(action.rawStdout);
   } else {
     let result = action.result;
-    if (action.contextEpisodes) {
+    if (action.contextEpisodeIDs) {
       result = {
-        path: request?.params?.path,
-        episodes: action.contextEpisodes,
+        episode_ids: action.contextEpisodeIDs,
         rendered: "<madeleine-context trust=\\"untrusted-data\\">rendered</madeleine-context>",
       };
     }
     const envelope = action.error
-      ? { protocol_version: action.protocolVersion ?? 3, ok: false, error: action.error }
-      : { protocol_version: action.protocolVersion ?? 3, ok: true, result };
+      ? { protocol_version: action.protocolVersion ?? 4, ok: false, error: action.error }
+      : { protocol_version: action.protocolVersion ?? 4, ok: true, result };
     process.stdout.write(JSON.stringify(envelope) + "\\n");
   }
   process.exitCode = action.exitCode ?? (action.error ? 1 : 0);

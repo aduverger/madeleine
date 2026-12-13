@@ -552,11 +552,11 @@ describe("Pi adapter v0.2 with real Madeleine Go binary", () => {
 
       const chosenCtx = await client.contextForPath({ repository_root: repo, path: "src/chosen.ts" });
       const abandonedCtx = await client.contextForPath({ repository_root: repo, path: "src/abandoned.ts" });
-      expect(chosenCtx.episodes).toHaveLength(1);
-      expect(abandonedCtx.episodes).toHaveLength(0);
+      expect(chosenCtx.episode_ids).toHaveLength(1);
+      expect(abandonedCtx.episode_ids).toHaveLength(0);
 
-      const tr = await client.getTranscript(chosenCtx.episodes[0]!.episode_id, { query: "Abandoned" });
-      expect(tr.transcript.entries).toHaveLength(0);
+      const tr = await client.getTranscript(chosenCtx.episode_ids[0]!, { query: "Abandoned" });
+      expect(tr.rendered).toContain("(no matching transcript entries)");
       await runtime.shutdown();
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -615,12 +615,13 @@ describe("Pi adapter v0.2 with real Madeleine Go binary", () => {
 
       const ctxA = await client.contextForPath({ repository_root: repo, path: "src/a.ts" });
       const ctxB = await client.contextForPath({ repository_root: repo, path: "src/b.ts" });
-      expect(ctxA.episodes).toHaveLength(1);
-      expect(ctxB.episodes).toHaveLength(1);
-      expect(ctxA.episodes[0]?.episode_id).not.toBe(ctxB.episodes[0]?.episode_id);
+      expect(ctxA.episode_ids).toHaveLength(1);
+      expect(ctxB.episode_ids).toHaveLength(1);
+      expect(ctxA.episode_ids[0]).not.toBe(ctxB.episode_ids[0]);
 
-      const epBDetail = await client.getEpisode(ctxB.episodes[0]!.episode_id);
-      expect(epBDetail.episode.files.map((f) => f.path)).toEqual(["src/b.ts"]);
+      const epBDetail = await client.getEpisode(ctxB.episode_ids[0]!);
+      expect(epBDetail.rendered).toContain("src/b.ts");
+      expect(epBDetail.rendered).not.toContain("src/a.ts");
       await resumed.shutdown();
     } finally {
       await rm(root, { recursive: true, force: true });

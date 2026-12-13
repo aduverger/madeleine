@@ -168,7 +168,6 @@ type EpisodeCommitDetail struct {
 type Episode struct {
 	ID              EpisodeID             `json:"id"`
 	ConversationID  ConversationID        `json:"conversation_id"`
-	ConversationKey ConversationKey       `json:"conversation_key"`
 	Harness         Harness               `json:"harness"`
 	BoundaryCursor  string                `json:"boundary_cursor"`
 	CompactionEpoch int                   `json:"compaction_epoch"`

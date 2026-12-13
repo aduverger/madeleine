@@ -47,7 +47,7 @@ func (db *DB) SearchEpisodeEntriesFTS(
 	rawQuery string,
 	maxMatches int,
 ) ([]EpisodeEntryRecord, error) {
-	ftsQuery := BuildFTSQuery(rawQuery)
+	ftsQuery := buildFTSQuery(rawQuery)
 	if ftsQuery == "" {
 		return []EpisodeEntryRecord{}, nil
 	}
@@ -93,7 +93,7 @@ func (db *DB) SearchEligibleEpisodesFTS(
 	if len(episodeIDs) == 0 {
 		return []EpisodeSearchHitRecord{}, nil
 	}
-	ftsQuery := BuildFTSQuery(rawQuery)
+	ftsQuery := buildFTSQuery(rawQuery)
 	if ftsQuery == "" {
 		return []EpisodeSearchHitRecord{}, nil
 	}
@@ -206,9 +206,9 @@ func (db *DB) loadEntriesWithNeighbors(
 	return entries, wrapSQLiteError(rows.Err())
 }
 
-// BuildFTSQuery turns an arbitrary query string into a safe FTS5 MATCH expression
+// buildFTSQuery turns an arbitrary query string into a safe FTS5 MATCH expression
 // by quoting terms (preserving double-quoted phrases and explicit OR operators).
-func BuildFTSQuery(raw string) string {
+func buildFTSQuery(raw string) string {
 	tokens := splitQueryTokens(raw)
 	if len(tokens) == 0 {
 		return ""

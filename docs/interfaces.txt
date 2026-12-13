@@ -7,14 +7,6 @@ type BuildInfo struct {
 	Version string
 	Commit  string
 }
-type DoctorCheck struct {
-	Name   string `json:"name"`
-	OK     bool   `json:"ok"`
-	Detail string `json:"detail"`
-}
-type DoctorResult struct {
-	Checks []DoctorCheck `json:"checks"`
-}
 
 === internal/format ===
 func BuildSummaryPrompt(pending madeleine.PendingEpisode) string
@@ -27,7 +19,6 @@ func RenderTranscript(view madeleine.TranscriptView) (string, madeleine.Transcri
 === internal/gitcmd ===
 var ErrNotGitRepository
 func ChangedPaths(ctx context.Context, worktree, sha string) ([]string, error)
-func CommitMetadata(ctx context.Context, worktree, sha string) (CommitInfo, error)
 func CommitsBetween(ctx context.Context, worktree, oldRef, newRef string, limit int) ([]CommitInfo, error)
 func CurrentBranch(ctx context.Context, worktree string) (string, error)
 func DiscoverRepository(ctx context.Context, path string) (RepoIdentity, error)
@@ -127,7 +118,6 @@ type ConversationKey struct {
 type Episode struct {
 	ID              EpisodeID             `json:"id"`
 	ConversationID  ConversationID        `json:"conversation_id"`
-	ConversationKey ConversationKey       `json:"conversation_key"`
 	Harness         Harness               `json:"harness"`
 	BoundaryCursor  string                `json:"boundary_cursor"`
 	CompactionEpoch int                   `json:"compaction_epoch"`
@@ -308,14 +298,13 @@ func Normalize(worktreeRoot, input string) (string, error)
 const OutcomeInvalidRequest Outcome
 const OutcomeOperationFailure Outcome
 const OutcomeSuccess Outcome
-const ProtocolVersion = 3
+const ProtocolVersion = 4
 func Run(ctx context.Context, method string, input io.Reader, output, diagnostics io.Writer, home string) Outcome
 type Outcome uint8
 
 === internal/store ===
 var ErrBusy
 var ErrConflict
-func BuildFTSQuery(raw string) string
 func CheckHomeAccess(configuredHome string) error
 func Open(ctx context.Context, configuredHome string) (*DB, error)
 func ResolveHome(configured string) (string, error)
@@ -379,7 +368,6 @@ type EpisodeRecord struct {
 	ID              string
 	ConversationID  string
 	Harness         string
-	ExternalID      string
 	BoundaryCursor  string
 	CompactionEpoch int
 	SummaryStatus   string

@@ -61,9 +61,9 @@ export function registerSearchTool(
         return {
           content: [{ type: "text" as const, text: res.rendered }],
           details: {
-            path: res.result.path,
-            query: res.result.query,
-            hit_count: res.result.hits.length,
+            path: res.path,
+            query: res.query,
+            hit_count: res.hit_count,
           },
         };
       } catch (error) {

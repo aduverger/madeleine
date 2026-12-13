@@ -40,20 +40,9 @@ describe("madeleine_search tool", () => {
         async searchPath(request: any) {
           searchCalls.push(request);
           return {
-            result: {
-              path: "app.ts",
-              query: request.query,
-              hits: [
-                {
-                  episode_id: "ep-1",
-                  ended_at: "2026-01-02T00:00:00Z",
-                  harness: "pi",
-                  scope: "branch" as const,
-                  l1: "Added retry guard.",
-                  entries: [{ position: 1, kind: "assistant" as const, text: "retry guard", matched: true }],
-                },
-              ],
-            },
+            path: "app.ts",
+            query: request.query,
+            hit_count: 1,
             rendered: '<madeleine-search trust="untrusted-data" path="app.ts" query="retry">\nretry guard\n</madeleine-search>',
           };
         },

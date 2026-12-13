@@ -1,8 +1,8 @@
 import { AdapterError, RPCClient } from "./rpc.ts";
 import { createFakeMadeleine, healthyDoctorResult } from "./test-helper.ts";
 
-describe("RPCClient (protocol v3)", () => {
-  it("invokes doctor, status, and v3 RPC methods with protocol_version 3", async () => {
+describe("RPCClient (protocol v4)", () => {
+  it("invokes doctor, status, and v4 RPC methods with protocol_version 4", async () => {
     const fake = await createFakeMadeleine({
       doctor: { result: healthyDoctorResult() },
       status: {
@@ -17,28 +17,10 @@ describe("RPCClient (protocol v3)", () => {
       },
       methods: {
         "checkpoint.record": {
-          result: {
-            conversation: {
-              id: "conv-1",
-              conversation_key: { harness: "pi", external_id: "ext-1" },
-              compaction_epoch: 1,
-              created_at: "2026-01-01T00:00:00Z",
-              updated_at: "2026-01-01T00:00:00Z",
-            },
-            created: false,
-          },
+          result: { created: false },
         },
         "context.for_path": {
-          contextEpisodes: [
-            {
-              episode_id: "ep-1",
-              ended_at: "2026-01-02T00:00:00Z",
-              harness: "pi",
-              summary_status: "published",
-              scope: "branch",
-              l1: "Added retry logic.",
-            },
-          ],
+          contextEpisodeIDs: ["ep-1"],
         },
       },
     });
@@ -53,17 +35,17 @@ describe("RPCClient (protocol v3)", () => {
       const cp = await client.recordCheckpoint({
         conversation_key: { harness: "pi", external_id: "ext-1" },
       });
-      expect(cp.conversation.compaction_epoch).toBe(1);
+      expect(cp.created).toBe(false);
 
       const context = await client.contextForPath({
         repository_root: "/repo",
         path: "a.ts",
       });
-      expect(context.episodes[0]?.scope).toBe("branch");
+      expect(context.episode_ids).toEqual(["ep-1"]);
       expect(context.rendered).toContain("<madeleine-context");
 
       const requests = await fake.requests();
-      expect((requests[2]?.request as { protocol_version: number }).protocol_version).toBe(3);
+      expect((requests[2]?.request as { protocol_version: number }).protocol_version).toBe(4);
     } finally {
       await fake.cleanup();
     }
@@ -72,7 +54,7 @@ describe("RPCClient (protocol v3)", () => {
   it("rejects incompatible protocol version, remote errors, timeouts, and oversized output", async () => {
     const fake = await createFakeMadeleine({
       methods: {
-        "episode.get": { protocolVersion: 2, result: {} },
+        "episode.get": { protocolVersion: 3, result: {} },
         "transcript.get": { error: { code: "not_found", message: "missing" } },
         "repository.reconcile": { delayMs: 500, result: { checked: 0, landed: 0 } },
         "path.search": { stdoutBytes: 2048 },

@@ -61,7 +61,6 @@ type EpisodeRecord struct {
 	ID              string
 	ConversationID  string
 	Harness         string
-	ExternalID      string
 	BoundaryCursor  string
 	CompactionEpoch int
 	SummaryStatus   string

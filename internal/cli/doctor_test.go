@@ -62,7 +62,7 @@ func TestDoctorInsideAndOutsideGit(t *testing.T) {
 		var response struct {
 			ProtocolVersion int `json:"protocol_version"`
 			OK              bool
-			Result          DoctorResult `json:"result"`
+			Result          doctorResult `json:"result"`
 		}
 		if err := json.Unmarshal(output.Bytes(), &response); err != nil {
 			t.Fatal(err)
@@ -89,7 +89,7 @@ func TestDoctorReportsMissingGit(t *testing.T) {
 		t.Fatalf("status = %d, stdout = %q", status, output.String())
 	}
 	var response struct {
-		Result DoctorResult `json:"result"`
+		Result doctorResult `json:"result"`
 	}
 	if err := json.Unmarshal(output.Bytes(), &response); err != nil {
 		t.Fatal(err)
@@ -103,8 +103,8 @@ func TestDoctorReportsMissingGit(t *testing.T) {
 	}
 }
 
-func checksByName(checks []DoctorCheck) map[string]DoctorCheck {
-	byName := make(map[string]DoctorCheck, len(checks))
+func checksByName(checks []doctorCheck) map[string]doctorCheck {
+	byName := make(map[string]doctorCheck, len(checks))
 	for _, check := range checks {
 		byName[check.Name] = check
 	}

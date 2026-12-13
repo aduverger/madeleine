@@ -209,7 +209,7 @@ export class MadeleineLifecycle {
         },
         this.workController.signal,
       );
-      if (res.episode && slice) {
+      if (res.episode_id && slice) {
         for (const id of slice.entryIDs) this.persistedEntryIDs.add(id);
         if (res.created) this.summaryQueue.enqueueDrain(ctx);
       }
@@ -257,12 +257,12 @@ export class MadeleineLifecycle {
         },
         ctx.signal,
       );
-      if (!context.rendered || context.episodes.length === 0) return;
+      if (!context.rendered || context.episode_ids.length === 0) return;
 
       const item: RenderedReadContext = {
         worktreeRoot: worktree.worktreeRoot,
         path: resolvedPath,
-        episodeIDs: context.episodes.map((ep) => ep.episode_id),
+        episodeIDs: context.episode_ids,
         rendered: context.rendered,
       };
       if (parentToolCallId) {
@@ -328,8 +328,8 @@ export class MadeleineLifecycle {
           },
           signal,
         );
-        if (!refetched.rendered || refetched.episodes.length === 0) return undefined;
-        episodeIDs = refetched.episodes.map((ep) => ep.episode_id);
+        if (!refetched.rendered || refetched.episode_ids.length === 0) return undefined;
+        episodeIDs = refetched.episode_ids;
         rendered = refetched.rendered;
       } catch {
         return undefined;
@@ -389,7 +389,7 @@ export class MadeleineLifecycle {
         this.workController.signal,
       );
       this.workspace.applyObservedHeads(res.current_head_by_worktree);
-      if (res.episode && slice) {
+      if (res.episode_id && slice) {
         for (const id of slice.entryIDs) this.persistedEntryIDs.add(id);
         if (res.created) this.summaryQueue.enqueueDrain(ctx);
       }

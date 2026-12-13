@@ -31,7 +31,7 @@ export function registerEpisodeTool(
         const res = await client.getEpisode(params.episode_id, signal);
         return {
           content: [{ type: "text" as const, text: res.rendered }],
-          details: { episode_id: res.episode.id, summary_status: res.episode.summary_status },
+          details: { episode_id: res.episode_id, summary_status: res.summary_status },
         };
       } catch (error) {
         throw new Error(toolErrorMessage(error));

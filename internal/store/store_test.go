@@ -188,8 +188,8 @@ func TestBuildFTSQuery(t *testing.T) {
 		{raw: "trailing OR", want: `"trailing" "OR"`},
 	}
 	for _, test := range tests {
-		if got := BuildFTSQuery(test.raw); got != test.want {
-			t.Errorf("BuildFTSQuery(%q) = %q, want %q", test.raw, got, test.want)
+		if got := buildFTSQuery(test.raw); got != test.want {
+			t.Errorf("buildFTSQuery(%q) = %q, want %q", test.raw, got, test.want)
 		}
 	}
 }
