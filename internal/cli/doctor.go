@@ -52,7 +52,7 @@ func executeDoctor(
 	home string,
 	build BuildInfo,
 ) int {
-	checks, service := rundoctorChecks(ctx, repositoryPath, home, build)
+	checks, service := runDoctorChecks(ctx, repositoryPath, home, build)
 	status := doctorStatus(checks)
 
 	var outputError error
@@ -74,7 +74,7 @@ func executeDoctor(
 	return status
 }
 
-func rundoctorChecks(
+func runDoctorChecks(
 	ctx context.Context,
 	repositoryPath string,
 	home string,
