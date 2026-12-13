@@ -8,12 +8,12 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -120,10 +120,6 @@ func TestPiHarnessStaysThin(t *testing.T) {
 
 	root := repoRoot(t)
 	piDir := filepath.Join(root, "harnesses", "pi")
-	entries, err := os.ReadDir(piDir)
-	if err != nil {
-		t.Fatalf("read harnesses/pi: %v", err)
-	}
 
 	type forbiddenPattern struct {
 		name        string
@@ -155,28 +151,42 @@ func TestPiHarnessStaysThin(t *testing.T) {
 	}
 
 	checkedFiles := 0
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".ts") {
-			continue
+	walkErr := filepath.WalkDir(piDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		if strings.HasSuffix(name, ".test.ts") || name == "test-helper.ts" || name == "vitest.config.ts" {
-			continue
+		name := d.Name()
+		if d.IsDir() {
+			if path != piDir && (name == "node_modules" || strings.HasPrefix(name, ".")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".ts") ||
+			strings.HasSuffix(name, ".test.ts") ||
+			name == "test-helper.ts" ||
+			name == "vitest.config.ts" {
+			return nil
 		}
 		checkedFiles++
-		content, err := os.ReadFile(filepath.Join(piDir, name))
-		if err != nil {
-			t.Fatalf("read harnesses/pi/%s: %v", name, err)
+		rel := relSlash(t, piDir, path)
+		content, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
 		}
 		source := string(content)
 		for _, check := range checks {
-			if check.allowInFile[name] {
+			if check.allowInFile[rel] {
 				continue
 			}
 			if check.pattern.MatchString(source) {
-				t.Errorf("harnesses/pi/%s violates thin-adapter guardrail: %s", name, check.name)
+				t.Errorf("harnesses/pi/%s violates thin-adapter guardrail: %s", rel, check.name)
 			}
 		}
+		return nil
+	})
+	if walkErr != nil {
+		t.Fatalf("walk harnesses/pi: %v", walkErr)
 	}
 	if checkedFiles == 0 {
 		t.Fatal("discovered zero production TypeScript files in harnesses/pi")
@@ -253,15 +263,9 @@ func extractPackageInterface(t *testing.T, dir string) string {
 		}
 	}
 
-	sort.Strings(consts)
-	sort.Strings(vars)
-	sort.Strings(funcs)
-
-	typeNames := make([]string, 0, len(types))
-	for name := range types {
-		typeNames = append(typeNames, name)
-	}
-	sort.Strings(typeNames)
+	slices.Sort(consts)
+	slices.Sort(vars)
+	slices.Sort(funcs)
 
 	var out strings.Builder
 	writeSection := func(lines []string) {
@@ -273,11 +277,11 @@ func extractPackageInterface(t *testing.T, dir string) string {
 	writeSection(consts)
 	writeSection(vars)
 	writeSection(funcs)
-	for _, name := range typeNames {
+	for _, name := range slices.Sorted(maps.Keys(types)) {
 		out.WriteString(types[name])
 		out.WriteByte('\n')
 		methods := methodsByType[name]
-		sort.Strings(methods)
+		slices.Sort(methods)
 		for _, m := range methods {
 			out.WriteString("    ")
 			out.WriteString(m)
@@ -296,10 +300,8 @@ func extractConsts(t *testing.T, decl *ast.GenDecl) []string {
 	)
 	for _, spec := range decl.Specs {
 		vs := spec.(*ast.ValueSpec)
-		for _, val := range vs.Values {
-			if exprUsesIota(val) {
-				usesIota = true
-			}
+		if len(vs.Values) > 0 {
+			usesIota = slices.ContainsFunc(vs.Values, exprUsesIota)
 		}
 		typ := vs.Type
 		if typ != nil {
@@ -316,11 +318,11 @@ func extractConsts(t *testing.T, decl *ast.GenDecl) []string {
 			b.WriteString(ident.Name)
 			if typ != nil {
 				b.WriteByte(' ')
-				b.WriteString(formatExpr(t, typ))
+				b.WriteString(formatASTNode(t, typ))
 			}
 			if !usesIota && i < len(vs.Values) {
 				b.WriteString(" = ")
-				b.WriteString(formatExpr(t, vs.Values[i]))
+				b.WriteString(formatASTNode(t, vs.Values[i]))
 			}
 			out = append(out, b.String())
 		}
@@ -351,7 +353,7 @@ func extractVars(t *testing.T, decl *ast.GenDecl) []string {
 			}
 			line := "var " + ident.Name
 			if vs.Type != nil {
-				line += " " + formatExpr(t, vs.Type)
+				line += " " + formatASTNode(t, vs.Type)
 			}
 			out = append(out, line)
 		}
@@ -368,15 +370,10 @@ func formatExportedType(t *testing.T, spec *ast.TypeSpec) string {
 		Assign:     spec.Assign,
 		Type:       filterExportedTypeExpr(spec.Type),
 	}
-	decl := &ast.GenDecl{
+	return formatASTNode(t, &ast.GenDecl{
 		Tok:   token.TYPE,
 		Specs: []ast.Spec{cleaned},
-	}
-	var buf bytes.Buffer
-	if err := format.Node(&buf, token.NewFileSet(), decl); err != nil {
-		t.Fatalf("format type %s: %v", spec.Name.Name, err)
-	}
-	return buf.String()
+	})
 }
 
 func filterExportedTypeExpr(expr ast.Expr) ast.Expr {
@@ -411,23 +408,18 @@ func filterExportedTypeExpr(expr ast.Expr) ast.Expr {
 
 func formatFuncSignature(t *testing.T, decl *ast.FuncDecl) string {
 	t.Helper()
-	sig := &ast.FuncDecl{
+	return formatASTNode(t, &ast.FuncDecl{
 		Recv: decl.Recv,
 		Name: decl.Name,
 		Type: decl.Type,
-	}
-	var buf bytes.Buffer
-	if err := format.Node(&buf, token.NewFileSet(), sig); err != nil {
-		t.Fatalf("format func %s: %v", decl.Name.Name, err)
-	}
-	return buf.String()
+	})
 }
 
-func formatExpr(t *testing.T, expr ast.Expr) string {
+func formatASTNode(t *testing.T, node any) string {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := format.Node(&buf, token.NewFileSet(), expr); err != nil {
-		t.Fatalf("format expr: %v", err)
+	if err := format.Node(&buf, token.NewFileSet(), node); err != nil {
+		t.Fatalf("format AST node: %v", err)
 	}
 	return buf.String()
 }
@@ -472,12 +464,7 @@ func discoverGoPackages(t *testing.T, root string, subtrees ...string) []string 
 			t.Fatalf("walk %s: %v", base, err)
 		}
 	}
-	pkgs := make([]string, 0, len(seen))
-	for pkg := range seen {
-		pkgs = append(pkgs, pkg)
-	}
-	sort.Strings(pkgs)
-	return pkgs
+	return slices.Sorted(maps.Keys(seen))
 }
 
 func nonTestGoFiles(t *testing.T, dir string) []string {
@@ -494,7 +481,7 @@ func nonTestGoFiles(t *testing.T, dir string) []string {
 		}
 		files = append(files, filepath.Join(dir, name))
 	}
-	sort.Strings(files)
+	slices.Sort(files)
 	return files
 }
 
