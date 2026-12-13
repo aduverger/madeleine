@@ -53,13 +53,13 @@ describe("RPCClient (protocol v3)", () => {
       const cp = await client.recordCheckpoint({
         conversation_key: { harness: "pi", external_id: "ext-1" },
       });
-      expect(cp.conversation.compaction_epoch).toBe(1);
+      expect(cp.created).toBe(false);
 
       const context = await client.contextForPath({
         repository_root: "/repo",
         path: "a.ts",
       });
-      expect(context.episodes[0]?.scope).toBe("branch");
+      expect(context.episodes[0]?.episode_id).toBe("ep-1");
       expect(context.rendered).toContain("<madeleine-context");
 
       const requests = await fake.requests();

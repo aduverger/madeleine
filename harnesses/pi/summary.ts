@@ -1,7 +1,7 @@
 import { type Api, type Model, uuidv7 } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import type { Episode, PendingSummaryJob } from "./rpc.ts";
+import type { PendingSummaryJob } from "./rpc.ts";
 
 export const summaryTimeoutMs = 30_000;
 export const summaryMaxTokens = 1_200;
@@ -17,7 +17,7 @@ const providerModelPreferences: Record<string, string[]> = {
 
 export interface SummaryClient {
   listPendingEpisodes(limit?: number, signal?: AbortSignal): Promise<PendingSummaryJob[]>;
-  publishEpisodeSummary(episodeID: string, rawResponse: string, signal?: AbortSignal): Promise<Episode>;
+  publishEpisodeSummary(episodeID: string, rawResponse: string, signal?: AbortSignal): Promise<void>;
 }
 
 export class SummaryQueue {

@@ -180,7 +180,7 @@ func TestPublishInvalidRawResponseMapsToInvalidState(t *testing.T) {
 	home := t.TempDir()
 	for _, req := range []string{
 		`{"protocol_version":3,"params":{"episode_id":"ep-1","raw_response":"not json"}}`,
-		`{"protocol_version":3,"params":{"episode_id":"ep-1","raw_response":"{\"l1\":\"a\",\"l2\":\"b\"}","l1":"a","l2":"b"}}`,
+		`{"protocol_version":3,"params":{"episode_id":"ep-1"}}`,
 	} {
 		var output, diagnostics bytes.Buffer
 		outcome := Run(context.Background(), "episode.publish", strings.NewReader(req), &output, &diagnostics, home)

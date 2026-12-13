@@ -556,7 +556,7 @@ describe("Pi adapter v0.2 with real Madeleine Go binary", () => {
       expect(abandonedCtx.episodes).toHaveLength(0);
 
       const tr = await client.getTranscript(chosenCtx.episodes[0]!.episode_id, { query: "Abandoned" });
-      expect(tr.transcript.entries).toHaveLength(0);
+      expect(tr.rendered).toContain("(no matching transcript entries)");
       await runtime.shutdown();
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -620,7 +620,8 @@ describe("Pi adapter v0.2 with real Madeleine Go binary", () => {
       expect(ctxA.episodes[0]?.episode_id).not.toBe(ctxB.episodes[0]?.episode_id);
 
       const epBDetail = await client.getEpisode(ctxB.episodes[0]!.episode_id);
-      expect(epBDetail.episode.files.map((f) => f.path)).toEqual(["src/b.ts"]);
+      expect(epBDetail.rendered).toContain("src/b.ts");
+      expect(epBDetail.rendered).not.toContain("src/a.ts");
       await resumed.shutdown();
     } finally {
       await rm(root, { recursive: true, force: true });

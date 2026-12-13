@@ -11,14 +11,14 @@ import (
 	"github.com/aduverger/madeleine/internal/madeleine"
 )
 
-type DoctorCheck struct {
+type doctorCheck struct {
 	Name   string `json:"name"`
 	OK     bool   `json:"ok"`
 	Detail string `json:"detail"`
 }
 
-type DoctorResult struct {
-	Checks []DoctorCheck `json:"checks"`
+type doctorResult struct {
+	Checks []doctorCheck `json:"checks"`
 }
 
 func runDoctor(
@@ -52,12 +52,12 @@ func executeDoctor(
 	home string,
 	build BuildInfo,
 ) int {
-	checks, service := runDoctorChecks(ctx, repositoryPath, home, build)
+	checks, service := rundoctorChecks(ctx, repositoryPath, home, build)
 	status := doctorStatus(checks)
 
 	var outputError error
 	if jsonOutput {
-		outputError = writeJSONEnvelope(output, DoctorResult{Checks: checks})
+		outputError = writeJSONEnvelope(output, doctorResult{Checks: checks})
 	} else {
 		outputError = writeHumanChecks(output, checks)
 	}
@@ -74,33 +74,33 @@ func executeDoctor(
 	return status
 }
 
-func runDoctorChecks(
+func rundoctorChecks(
 	ctx context.Context,
 	repositoryPath string,
 	home string,
 	build BuildInfo,
-) ([]DoctorCheck, *madeleine.Service) {
-	checks := []DoctorCheck{{Name: "binary_version", OK: true, Detail: formatVersion(build)}}
+) ([]doctorCheck, *madeleine.Service) {
+	checks := []doctorCheck{{Name: "binary_version", OK: true, Detail: formatVersion(build)}}
 	options := madeleine.Options{Home: home}
 	if err := madeleine.CheckDataDirectory(options); err != nil {
-		checks = append(checks, DoctorCheck{Name: "data_directory", Detail: "not accessible"})
+		checks = append(checks, doctorCheck{Name: "data_directory", Detail: "not accessible"})
 	} else {
-		checks = append(checks, DoctorCheck{Name: "data_directory", OK: true, Detail: "accessible"})
+		checks = append(checks, doctorCheck{Name: "data_directory", OK: true, Detail: "accessible"})
 	}
 
 	service, openErr := madeleine.Open(ctx, options)
 	if openErr != nil {
 		checks = append(checks,
-			DoctorCheck{Name: "application", Detail: "initialization failed"},
-			DoctorCheck{Name: "schema_version", Detail: "unavailable"},
+			doctorCheck{Name: "application", Detail: "initialization failed"},
+			doctorCheck{Name: "schema_version", Detail: "unavailable"},
 		)
 	} else {
-		checks = append(checks, DoctorCheck{Name: "application", OK: true, Detail: "initialized"})
+		checks = append(checks, doctorCheck{Name: "application", OK: true, Detail: "initialized"})
 		version, err := service.SchemaVersion(ctx)
 		if err != nil {
-			checks = append(checks, DoctorCheck{Name: "schema_version", Detail: "unavailable"})
+			checks = append(checks, doctorCheck{Name: "schema_version", Detail: "unavailable"})
 		} else {
-			checks = append(checks, DoctorCheck{
+			checks = append(checks, doctorCheck{
 				Name: "schema_version", OK: true, Detail: fmt.Sprintf("version %d", version),
 			})
 		}
@@ -111,19 +111,19 @@ func runDoctorChecks(
 	return checks, service
 }
 
-func checkGitExecutable(ctx context.Context) DoctorCheck {
+func checkGitExecutable(ctx context.Context) doctorCheck {
 	detail, err := gitcmd.GitVersion(ctx)
 	if err != nil {
-		return DoctorCheck{Name: "git_executable", Detail: "unavailable"}
+		return doctorCheck{Name: "git_executable", Detail: "unavailable"}
 	}
 	if detail == "" {
 		detail = "available"
 	}
-	return DoctorCheck{Name: "git_executable", OK: true, Detail: detail}
+	return doctorCheck{Name: "git_executable", OK: true, Detail: detail}
 }
 
-func checkRepository(ctx context.Context, repositoryPath string) DoctorCheck {
-	check := DoctorCheck{Name: "repository"}
+func checkRepository(ctx context.Context, repositoryPath string) doctorCheck {
+	check := doctorCheck{Name: "repository"}
 	if _, err := gitcmd.DiscoverRepository(ctx, repositoryPath); err != nil {
 		if errors.Is(err, gitcmd.ErrNotGitRepository) {
 			check.OK = true
@@ -138,7 +138,7 @@ func checkRepository(ctx context.Context, repositoryPath string) DoctorCheck {
 	return check
 }
 
-func doctorStatus(checks []DoctorCheck) int {
+func doctorStatus(checks []doctorCheck) int {
 	for _, check := range checks {
 		if !check.OK {
 			return exitOperationFailure
@@ -147,7 +147,7 @@ func doctorStatus(checks []DoctorCheck) int {
 	return exitSuccess
 }
 
-func writeHumanChecks(output io.Writer, checks []DoctorCheck) error {
+func writeHumanChecks(output io.Writer, checks []doctorCheck) error {
 	for _, check := range checks {
 		status := "ok"
 		if !check.OK {

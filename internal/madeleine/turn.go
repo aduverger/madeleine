@@ -133,54 +133,22 @@ func (s *Service) RecordCheckpoint(ctx context.Context, request RecordCheckpoint
 	)
 
 	err := s.database.WithTransaction(ctx, func(transaction *store.Tx) error {
-		convID, err := newConversationID()
-		if err != nil {
-			return err
-		}
 		if request.Slice != nil {
-			conversation, err := transaction.UpsertConversation(
-				ctx, string(convID), string(request.ConversationKey.Harness),
-				request.ConversationKey.ExternalID, now,
+			var err error
+			episodeRecord, created, err = findOrCreateBoundaryEpisode(
+				ctx, transaction, request.ConversationKey, request.Slice.BoundaryCursor,
+				startedAt, endedAt, now, entryRecords, files, nil,
 			)
 			if err != nil {
 				return err
 			}
-			existing, found, err := transaction.FindEpisodeByBoundary(ctx, conversation.ID, request.Slice.BoundaryCursor)
-			if err != nil {
-				return err
-			}
-			if found {
-				episodeRecord = existing
-				hasEpisode = true
-				created = false
-			} else {
-				episodeID, err := newEpisodeID()
-				if err != nil {
-					return err
-				}
-				episodeRecord = store.EpisodeRecord{
-					ID:              string(episodeID),
-					ConversationID:  conversation.ID,
-					Harness:         string(request.ConversationKey.Harness),
-					ExternalID:      request.ConversationKey.ExternalID,
-					BoundaryCursor:  request.Slice.BoundaryCursor,
-					CompactionEpoch: conversation.CompactionEpoch,
-					SummaryStatus:   string(SummaryStatusPending),
-					StartedAt:       startedAt,
-					EndedAt:         endedAt,
-					CreatedAt:       now,
-					EntryCount:      len(entryRecords),
-				}
-				fileRecords := makeEpisodeFileRecords(episodeRecord.ID, files)
-				if err := transaction.SaveEpisode(ctx, episodeRecord, entryRecords, fileRecords, nil); err != nil {
-					return err
-				}
-				episodeRecord.Files = fileRecords
-				hasEpisode = true
-				created = true
-			}
+			hasEpisode = true
 		}
 
+		convID, err := newConversationID()
+		if err != nil {
+			return err
+		}
 		conversationRecord, err = transaction.BumpCompactionEpoch(
 			ctx, string(convID), string(request.ConversationKey.Harness),
 			request.ConversationKey.ExternalID, now,
@@ -248,96 +216,62 @@ func (s *Service) observeTurnCreateEpisode(
 	)
 
 	err = s.database.WithTransaction(ctx, func(transaction *store.Tx) error {
-		convID, err := newConversationID()
-		if err != nil {
-			return err
-		}
-		conversation, err := transaction.UpsertConversation(
-			ctx, string(convID), string(request.ConversationKey.Harness),
-			request.ConversationKey.ExternalID, now,
+		var saveErr error
+		episodeRecord, created, saveErr = findOrCreateBoundaryEpisode(
+			ctx, transaction, request.ConversationKey, slice.BoundaryCursor,
+			startedAt, endedAt, now, entryRecords, files,
+			func(conversation store.ConversationRecord, episodeID string) ([]store.EpisodeCommitRecord, error) {
+				commitRecords := make([]store.EpisodeCommitRecord, 0, len(commits))
+				unlandedByRepo := make(map[string][]store.EpisodeCommitRecord)
+
+				for _, c := range commits {
+					unlanded, loaded := unlandedByRepo[c.repositoryID]
+					if !loaded {
+						var listErr error
+						unlanded, listErr = transaction.ListUnlandedCommitsForRepo(ctx, c.repositoryID)
+						if listErr != nil {
+							return nil, listErr
+						}
+						unlandedByRepo[c.repositoryID] = unlanded
+					}
+
+					matched, err := updateMatchingRebasedCommits(
+						ctx, transaction, unlanded, c.sha, c.patchID, c.authorEmail, c.authorDate, c.subject, c.branch,
+					)
+					if err != nil {
+						return nil, err
+					}
+					rebasedCommits += matched
+
+					commitRecords = append(commitRecords, store.EpisodeCommitRecord{
+						RepositoryID: c.repositoryID,
+						EpisodeID:    episodeID,
+						OriginalSHA:  c.sha,
+						CurrentSHA:   c.sha,
+						PatchID:      c.patchID,
+						AuthorEmail:  c.authorEmail,
+						AuthorDate:   c.authorDate,
+						Subject:      c.subject,
+						Branch:       c.branch,
+						ObservedAt:   now,
+					})
+
+					if matched == 0 {
+						links, err := buildUncommittedLinks(
+							ctx, transaction, conversation.ID, episodeID, c, now,
+						)
+						if err != nil {
+							return nil, err
+						}
+						commitRecords = append(commitRecords, links...)
+						linkedEpisodes += len(links)
+					}
+				}
+				return commitRecords, nil
+			},
 		)
-		if err != nil {
-			return err
-		}
-
-		existing, found, err := transaction.FindEpisodeByBoundary(ctx, conversation.ID, slice.BoundaryCursor)
-		if err != nil {
-			return err
-		}
-		if found {
-			episodeRecord = existing
-			created = false
-			return nil
-		}
-
-		episodeID, err := newEpisodeID()
-		if err != nil {
-			return err
-		}
-		episodeRecord = store.EpisodeRecord{
-			ID:              string(episodeID),
-			ConversationID:  conversation.ID,
-			Harness:         string(request.ConversationKey.Harness),
-			ExternalID:      request.ConversationKey.ExternalID,
-			BoundaryCursor:  slice.BoundaryCursor,
-			CompactionEpoch: conversation.CompactionEpoch,
-			SummaryStatus:   string(SummaryStatusPending),
-			StartedAt:       startedAt,
-			EndedAt:         endedAt,
-			CreatedAt:       now,
-			EntryCount:      len(entryRecords),
-		}
-
-		fileRecords := makeEpisodeFileRecords(episodeRecord.ID, files)
-		commitRecords := make([]store.EpisodeCommitRecord, 0, len(commits))
-		unlandedByRepo := make(map[string][]store.EpisodeCommitRecord)
-
-		for _, c := range commits {
-			unlanded, loaded := unlandedByRepo[c.repositoryID]
-			if !loaded {
-				var listErr error
-				unlanded, listErr = transaction.ListUnlandedCommitsForRepo(ctx, c.repositoryID)
-				if listErr != nil {
-					return listErr
-				}
-				unlandedByRepo[c.repositoryID] = unlanded
-			}
-
-			matched, err := updateMatchingRebasedCommits(
-				ctx, transaction, unlanded, c.sha, c.patchID, c.authorEmail, c.authorDate, c.subject, c.branch,
-			)
-			if err != nil {
-				return err
-			}
-			rebasedCommits += matched
-
-			commitRecords = append(commitRecords, store.EpisodeCommitRecord{
-				RepositoryID: c.repositoryID,
-				EpisodeID:    episodeRecord.ID,
-				OriginalSHA:  c.sha,
-				CurrentSHA:   c.sha,
-				PatchID:      c.patchID,
-				AuthorEmail:  c.authorEmail,
-				AuthorDate:   c.authorDate,
-				Subject:      c.subject,
-				Branch:       c.branch,
-				ObservedAt:   now,
-			})
-
-			if matched == 0 {
-				links, err := buildUncommittedLinks(
-					ctx, transaction, conversation.ID, episodeRecord.ID, c, now,
-				)
-				if err != nil {
-					return err
-				}
-				commitRecords = append(commitRecords, links...)
-				linkedEpisodes += len(links)
-			}
-		}
-
-		if err := transaction.SaveEpisode(ctx, episodeRecord, entryRecords, fileRecords, commitRecords); err != nil {
-			return err
+		if saveErr != nil || !created {
+			return saveErr
 		}
 
 		for _, plan := range rebasePlans {
@@ -348,10 +282,6 @@ func (s *Service) observeTurnCreateEpisode(
 			rebasedCommits += updated
 			linkedEpisodes += linked
 		}
-
-		episodeRecord.Files = fileRecords
-		episodeRecord.Commits = filterCommitsForEpisode(commitRecords, episodeRecord.ID)
-		created = true
 		return nil
 	})
 	if err != nil {
@@ -427,6 +357,69 @@ func (s *Service) observeTurnSyncRebases(
 		LinkedEpisodes:        linkedEpisodes,
 		CurrentHeadByWorktree: currentHeadByWorktree,
 	}, nil
+}
+
+func findOrCreateBoundaryEpisode(
+	ctx context.Context,
+	transaction *store.Tx,
+	key ConversationKey,
+	boundaryCursor string,
+	startedAt, endedAt, now time.Time,
+	entries []store.EpisodeEntryRecord,
+	files []preparedFile,
+	buildCommits func(conversation store.ConversationRecord, episodeID string) ([]store.EpisodeCommitRecord, error),
+) (store.EpisodeRecord, bool, error) {
+	convID, err := newConversationID()
+	if err != nil {
+		return store.EpisodeRecord{}, false, err
+	}
+	conversation, err := transaction.UpsertConversation(
+		ctx, string(convID), string(key.Harness), key.ExternalID, now,
+	)
+	if err != nil {
+		return store.EpisodeRecord{}, false, err
+	}
+
+	existing, found, err := transaction.FindEpisodeByBoundary(ctx, conversation.ID, boundaryCursor)
+	if err != nil {
+		return store.EpisodeRecord{}, false, err
+	}
+	if found {
+		return existing, false, nil
+	}
+
+	episodeID, err := newEpisodeID()
+	if err != nil {
+		return store.EpisodeRecord{}, false, err
+	}
+	record := store.EpisodeRecord{
+		ID:              string(episodeID),
+		ConversationID:  conversation.ID,
+		Harness:         string(key.Harness),
+		ExternalID:      key.ExternalID,
+		BoundaryCursor:  boundaryCursor,
+		CompactionEpoch: conversation.CompactionEpoch,
+		SummaryStatus:   string(SummaryStatusPending),
+		StartedAt:       startedAt,
+		EndedAt:         endedAt,
+		CreatedAt:       now,
+		EntryCount:      len(entries),
+	}
+
+	fileRecords := makeEpisodeFileRecords(record.ID, files)
+	var commitRecords []store.EpisodeCommitRecord
+	if buildCommits != nil {
+		commitRecords, err = buildCommits(conversation, record.ID)
+		if err != nil {
+			return store.EpisodeRecord{}, false, err
+		}
+	}
+	if err := transaction.SaveEpisode(ctx, record, entries, fileRecords, commitRecords); err != nil {
+		return store.EpisodeRecord{}, false, err
+	}
+	record.Files = fileRecords
+	record.Commits = filterCommitsForEpisode(commitRecords, record.ID)
+	return record, true, nil
 }
 
 func validateTurnSlice(slice TurnSlice) error {

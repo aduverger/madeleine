@@ -52,14 +52,6 @@ func TestGitOperationsAndPatchID(t *testing.T) {
 		t.Fatalf("ChangedPaths = %#v", paths)
 	}
 
-	meta, err := CommitMetadata(ctx, repo, featSHA)
-	if err != nil {
-		t.Fatalf("CommitMetadata: %v", err)
-	}
-	if meta.SHA != featSHA || meta.Subject != "feat: add A" || meta.AuthorEmail != "dev@example.com" {
-		t.Fatalf("CommitMetadata = %#v", meta)
-	}
-
 	// Advance main and rebase feat/demo onto main.
 	runGit(t, repo, "checkout", "main")
 	writeFile(t, repo, "other.txt", "main advance\n")

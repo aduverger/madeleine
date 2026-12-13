@@ -98,6 +98,30 @@ func RunHook(ctx context.Context, input io.Reader, output io.Writer, opts HookOp
 	writeHookResponse(output, resp)
 }
 
+type lazyService struct {
+	home    string
+	service *madeleine.Service
+}
+
+func (l *lazyService) open(ctx context.Context) (*madeleine.Service, error) {
+	if l.service != nil {
+		return l.service, nil
+	}
+	svc, err := madeleine.Open(ctx, madeleine.Options{Home: l.home})
+	if err != nil {
+		return nil, err
+	}
+	l.service = svc
+	return svc, nil
+}
+
+func (l *lazyService) close() {
+	if l.service != nil {
+		_ = l.service.Close()
+		l.service = nil
+	}
+}
+
 func handleHookEvent(
 	ctx context.Context,
 	payload hookPayload,
@@ -106,21 +130,24 @@ func handleHookEvent(
 ) hookResponse {
 	var resp hookResponse
 	_ = withConversationState(stateDir, payload.ConversationID, func(state *conversationState) error {
+		services := &lazyService{home: home}
+		defer services.close()
+
 		if state.NeedsHydration && strings.TrimSpace(payload.TranscriptPath) != "" {
-			hydrateResumedState(ctx, payload, home, state)
+			hydrateResumedState(ctx, payload, services, state)
 			state.NeedsHydration = false
 		}
 		switch payload.HookEventName {
 		case "SessionStart":
 			handleSessionStart(ctx, payload, state, spawn)
 		case "PreInvocation":
-			handlePreInvocation(ctx, payload, home, state, spawn)
+			handlePreInvocation(ctx, payload, services, state, spawn)
 		case "PostToolUse":
-			handlePostToolUse(ctx, payload, home, state, spawn)
+			handlePostToolUse(ctx, payload, services, state, spawn)
 		case "PostInvocation":
 			resp = handlePostInvocation(state)
 		case "Stop":
-			handleStop(ctx, payload, home, state, spawn)
+			handleStop(ctx, payload, services, state, spawn)
 		}
 		return nil
 	})
@@ -145,11 +172,11 @@ func handleSessionStart(
 func handlePreInvocation(
 	ctx context.Context,
 	payload hookPayload,
-	home string,
+	services *lazyService,
 	state *conversationState,
 	spawn func(args ...string),
 ) {
-	syncCompactions(ctx, payload, home, state, spawn)
+	syncCompactions(ctx, payload, services, state, spawn)
 
 	if payload.InvocationNum == 0 || state.TurnStartedAt == "" {
 		state.TurnStartedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -167,7 +194,7 @@ func handlePreInvocation(
 func handlePostToolUse(
 	ctx context.Context,
 	payload hookPayload,
-	home string,
+	services *lazyService,
 	state *conversationState,
 	spawn func(args ...string),
 ) {
@@ -178,7 +205,7 @@ func handlePostToolUse(
 	toolName := payload.ToolCall.Name
 	switch {
 	case isReadTool(toolName):
-		handleReadToolUse(ctx, payload, home, state, spawn)
+		handleReadToolUse(ctx, payload, services, state, spawn)
 	case toolName == "run_command":
 		for _, root := range discoverPayloadWorktrees(payload) {
 			state.addTouchedRepo(root)
@@ -206,7 +233,7 @@ func handlePostToolUse(
 func handleReadToolUse(
 	ctx context.Context,
 	payload hookPayload,
-	home string,
+	services *lazyService,
 	state *conversationState,
 	spawn func(args ...string),
 ) {
@@ -223,11 +250,10 @@ func handleReadToolUse(
 	snapshotWorktreeHead(ctx, state, root, false)
 	reconcileWorktreeOnce(state, root, spawn)
 
-	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
+	service, err := services.open(ctx)
 	if err != nil {
 		return
 	}
-	defer service.Close()
 
 	convKey := madeleine.ConversationKey{
 		Harness:    madeleine.HarnessAGY,
@@ -272,11 +298,11 @@ func handlePostInvocation(state *conversationState) hookResponse {
 func handleStop(
 	ctx context.Context,
 	payload hookPayload,
-	home string,
+	services *lazyService,
 	state *conversationState,
 	spawn func(args ...string),
 ) {
-	syncCompactions(ctx, payload, home, state, spawn)
+	syncCompactions(ctx, payload, services, state, spawn)
 
 	defer func() {
 		state.TurnTouchedRepos = nil
@@ -311,28 +337,19 @@ func handleStop(
 		return
 	}
 
-	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
+	service, err := services.open(ctx)
 	if err != nil {
 		return
 	}
-	defer service.Close()
 
 	var (
 		turnSlice     *madeleine.TurnSlice
 		sliceLastStep int
 	)
 	if slice, sliceErr := extractSlice(payload.TranscriptPath, state.LastStepIndex, -1); sliceErr == nil {
-		files := buildEpisodeFiles(slice.MutatedPaths, payload.CWD)
-		if len(files) > 0 && len(slice.Entries) > 0 {
-			startedAt, endedAt := sliceBounds(slice, time.Now().UTC())
+		if ts := buildTurnSlice(slice, payload.CWD, time.Now().UTC()); ts != nil {
 			sliceLastStep = slice.LastStepIndex
-			turnSlice = &madeleine.TurnSlice{
-				BoundaryCursor: fmt.Sprintf("step:%d", slice.LastStepIndex),
-				StartedAt:      startedAt,
-				EndedAt:        endedAt,
-				Entries:        slice.Entries,
-				Files:          files,
-			}
+			turnSlice = ts
 		}
 	}
 
@@ -357,7 +374,7 @@ func handleStop(
 	}
 }
 
-func hydrateResumedState(ctx context.Context, payload hookPayload, home string, state *conversationState) {
+func hydrateResumedState(ctx context.Context, payload hookPayload, services *lazyService, state *conversationState) {
 	if checkpoints, err := findCheckpointsAfter(payload.TranscriptPath, -1); err == nil && len(checkpoints) > 0 {
 		state.LastCheckpointStep = checkpoints[len(checkpoints)-1]
 		if state.LastCheckpointStep > state.LastStepIndex {
@@ -365,11 +382,10 @@ func hydrateResumedState(ctx context.Context, payload hookPayload, home string, 
 		}
 	}
 
-	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
+	service, err := services.open(ctx)
 	if err != nil {
 		return
 	}
-	defer service.Close()
 
 	boundaries, err := service.ListConversationBoundaries(ctx, madeleine.ConversationKey{
 		Harness:    madeleine.HarnessAGY,
@@ -388,7 +404,7 @@ func hydrateResumedState(ctx context.Context, payload hookPayload, home string, 
 func syncCompactions(
 	ctx context.Context,
 	payload hookPayload,
-	home string,
+	services *lazyService,
 	state *conversationState,
 	spawn func(args ...string),
 ) {
@@ -400,11 +416,10 @@ func syncCompactions(
 		return
 	}
 
-	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
+	service, err := services.open(ctx)
 	if err != nil {
 		return
 	}
-	defer service.Close()
 
 	maxCheckpoint := checkpoints[len(checkpoints)-1]
 	steps, err := readTranscriptStepsInRange(payload.TranscriptPath, state.LastStepIndex, maxCheckpoint-1)
@@ -422,19 +437,7 @@ func syncCompactions(
 		var turnSlice *madeleine.TurnSlice
 		if cpStep > state.LastStepIndex+1 && len(steps) > 0 {
 			slice := extractSliceFromSteps(steps, state.LastStepIndex, cpStep-1)
-			if len(slice.Entries) > 0 && len(slice.MutatedPaths) > 0 {
-				files := buildEpisodeFiles(slice.MutatedPaths, payload.CWD)
-				if len(files) > 0 {
-					startedAt, endedAt := sliceBounds(slice, time.Now().UTC())
-					turnSlice = &madeleine.TurnSlice{
-						BoundaryCursor: fmt.Sprintf("step:%d", slice.LastStepIndex),
-						StartedAt:      startedAt,
-						EndedAt:        endedAt,
-						Entries:        slice.Entries,
-						Files:          files,
-					}
-				}
-			}
+			turnSlice = buildTurnSlice(slice, payload.CWD, time.Now().UTC())
 		}
 
 		res, cpErr := service.RecordCheckpoint(ctx, madeleine.RecordCheckpointRequest{
@@ -454,6 +457,24 @@ func syncCompactions(
 
 	if createdAny {
 		spawn("summarize", "--harness", "agy")
+	}
+}
+
+func buildTurnSlice(slice transcriptSlice, cwd string, fallback time.Time) *madeleine.TurnSlice {
+	if len(slice.Entries) == 0 || len(slice.MutatedPaths) == 0 {
+		return nil
+	}
+	files := buildEpisodeFiles(slice.MutatedPaths, cwd)
+	if len(files) == 0 {
+		return nil
+	}
+	startedAt, endedAt := sliceBounds(slice, fallback)
+	return &madeleine.TurnSlice{
+		BoundaryCursor: fmt.Sprintf("step:%d", slice.LastStepIndex),
+		StartedAt:      startedAt,
+		EndedAt:        endedAt,
+		Entries:        slice.Entries,
+		Files:          files,
 	}
 }
 

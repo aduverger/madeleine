@@ -41,17 +41,8 @@ describe("registerMadeleine (v0.2)", () => {
       async observeTurn() {
         return { created: false };
       },
-      async recordCheckpoint(req) {
-        return {
-          conversation: {
-            id: "c1",
-            conversation_key: req.conversation_key,
-            compaction_epoch: 1,
-            created_at: "2026-01-01T00:00:00Z",
-            updated_at: "2026-01-01T00:00:00Z",
-          },
-          created: false,
-        };
+      async recordCheckpoint() {
+        return { created: false };
       },
       async listConversationBoundaries() {
         return [];

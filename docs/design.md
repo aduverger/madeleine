@@ -278,7 +278,7 @@ harnesses/agy            native AGY plugin (plugin.json, hooks.json, mcp_config.
 - `checkpoint.record` — atomically persist an optional uncommitted compaction slice and increment `compaction_epoch` for `(harness, external_id)`
 - `conversation.boundaries` — list persisted `boundary_cursor` values for `(harness, external_id)` to rehydrate resumed sessions
 - `episode.list_pending` — list pending Episodes globally (oldest first) paired with their Go-built summary `prompt`
-- `episode.publish` — publish an Episode summary using either `raw_response` (parsed/validated via `format.ParseSummary`) or explicit `(l1, l2)` (mutually exclusive)
+- `episode.publish` — publish an Episode summary from `raw_response` (parsed and validated via `format.ParseSummary`)
 - `repository.reconcile` — bounded batch landing reconciliation (`origin/HEAD` ancestry + GitHub PR lookup + external-rebase fallback)
 - `context.for_path` — single-path 3-tier lookup accepting `exclude_episode_ids`, returning top-5 eligible Episodes plus Go-rendered `<madeleine-context>` XML
 - `episode.get` — unified L2 Episode detail plus Go-rendered `<madeleine-episode>` XML

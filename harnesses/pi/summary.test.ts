@@ -38,20 +38,7 @@ describe("summary model selection and queue", () => {
     const seenPrompts: string[] = [];
     const pending: PendingSummaryJob[] = [
       {
-        episode: {
-          id: "ep-1",
-          conversation_id: "c1",
-          conversation_key: { harness: "pi", external_id: "e1" },
-          harness: "pi",
-          boundary_cursor: "b1",
-          compaction_epoch: 0,
-          summary_status: "pending",
-          files: [{ path: "a.ts", landed: false }],
-          entry_count: 1,
-          started_at: "2026-01-01T00:00:00Z",
-          ended_at: "2026-01-01T00:01:00Z",
-          created_at: "2026-01-01T00:01:00Z",
-        },
+        episode: { id: "ep-1" },
         prompt: "Prebuilt Go summary prompt for ep-1",
       },
     ];
@@ -62,7 +49,6 @@ describe("summary model selection and queue", () => {
       },
       async publishEpisodeSummary(id: string, rawResponse: string) {
         published.push({ id, rawResponse });
-        return { ...pending[0]!.episode, summary_status: "published" as const };
       },
     };
 
@@ -104,20 +90,7 @@ describe("summary model selection and queue", () => {
     const published: string[] = [];
     const pending: PendingSummaryJob[] = [
       {
-        episode: {
-          id: "ep-aborted",
-          conversation_id: "c1",
-          conversation_key: { harness: "pi", external_id: "e1" },
-          harness: "pi",
-          boundary_cursor: "b1",
-          compaction_epoch: 0,
-          summary_status: "pending",
-          files: [{ path: "a.ts", landed: false }],
-          entry_count: 1,
-          started_at: "2026-01-01T00:00:00Z",
-          ended_at: "2026-01-01T00:01:00Z",
-          created_at: "2026-01-01T00:01:00Z",
-        },
+        episode: { id: "ep-aborted" },
         prompt: "Prebuilt prompt for ep-aborted",
       },
     ];
@@ -128,7 +101,6 @@ describe("summary model selection and queue", () => {
       },
       async publishEpisodeSummary(id: string) {
         published.push(id);
-        return { ...pending[0]!.episode, summary_status: "published" as const };
       },
     };
 

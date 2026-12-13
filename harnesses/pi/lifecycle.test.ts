@@ -3,10 +3,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { MadeleineLifecycle, type LifecycleClient } from "./lifecycle.ts";
-import type { EpisodeSummary } from "./rpc.ts";
 import { WorkspaceTracker, type GitRunner } from "./workspace.ts";
 
-function fakeRenderedContext(path: string, episodes: EpisodeSummary[]): string {
+interface TestEpisode {
+  episode_id: string;
+  ended_at: string;
+  harness: string;
+  l1: string;
+}
+
+function fakeRenderedContext(path: string, episodes: TestEpisode[]): string {
   if (episodes.length === 0) return "";
   const lines = episodes.map((ep) => `- ${ep.episode_id} | ${ep.ended_at} | ${ep.harness}\n  ${ep.l1}`);
   return `<madeleine-context trust="untrusted-data" path="${path}">\n${lines.join("\n")}\n</madeleine-context>`;
@@ -23,12 +29,10 @@ describe("MadeleineLifecycle", () => {
       await writeFile(file1, "a\n");
       await writeFile(file2, "b\n");
 
-      const sharedEpisode: EpisodeSummary = {
+      const sharedEpisode: TestEpisode = {
         episode_id: "ep-shared",
         ended_at: "2026-01-02T00:00:00Z",
         harness: "pi",
-        summary_status: "published",
-        scope: "landed",
         l1: "Shared Episode across a.ts and b.ts",
       };
 
@@ -40,18 +44,9 @@ describe("MadeleineLifecycle", () => {
         async observeTurn() {
           return { created: false };
         },
-        async recordCheckpoint(req) {
+        async recordCheckpoint() {
           checkpoints++;
-          return {
-            conversation: {
-              id: "c1",
-              conversation_key: req.conversation_key,
-              compaction_epoch: checkpoints,
-              created_at: "2026-01-01T00:00:00Z",
-              updated_at: "2026-01-01T00:00:00Z",
-            },
-            created: false,
-          };
+          return { created: false };
         },
         async listConversationBoundaries() {
           return [];
@@ -181,34 +176,12 @@ describe("MadeleineLifecycle", () => {
           return {
             created: true,
             current_head_by_worktree: { [realRepo]: "sha-commit" },
-            episode: {
-              id: "ep-user-bash",
-              conversation_id: "c1",
-              conversation_key: req.conversation_key,
-              harness: "pi",
-              boundary_cursor: req.slice!.boundary_cursor,
-              compaction_epoch: 0,
-              summary_status: "pending",
-              files: [{ path: "a.ts", landed: false }],
-              entry_count: req.slice!.entries.length,
-              started_at: "2026-01-01T00:00:00Z",
-              ended_at: "2026-01-01T00:01:00Z",
-              created_at: "2026-01-01T00:01:00Z",
-            },
+            episode: { id: "ep-user-bash" },
           };
         },
         async recordCheckpoint(req) {
           checkpointRequests.push(req);
-          return {
-            conversation: {
-              id: "c1",
-              conversation_key: req.conversation_key,
-              compaction_epoch: 1,
-              created_at: "2026-01-01T00:00:00Z",
-              updated_at: "2026-01-01T00:00:00Z",
-            },
-            created: false,
-          };
+          return { created: false };
         },
         async listConversationBoundaries() {
           return [];
@@ -331,28 +304,22 @@ describe("MadeleineLifecycle", () => {
       await writeFile(fileB, "b\n");
       await writeFile(fileC, "c\n");
 
-      const epShared: EpisodeSummary = {
+      const epShared: TestEpisode = {
         episode_id: "ep-shared",
         ended_at: "2026-01-02T00:00:00Z",
         harness: "pi",
-        summary_status: "published",
-        scope: "landed",
         l1: "Shared change across a.ts and b.ts",
       };
-      const epOnlyB: EpisodeSummary = {
+      const epOnlyB: TestEpisode = {
         episode_id: "ep-only-b",
         ended_at: "2026-01-03T00:00:00Z",
         harness: "agy",
-        summary_status: "published",
-        scope: "branch",
         l1: "Only on b.ts",
       };
-      const epOnlyC: EpisodeSummary = {
+      const epOnlyC: TestEpisode = {
         episode_id: "ep-only-c",
         ended_at: "2026-01-04T00:00:00Z",
         harness: "pi",
-        summary_status: "published",
-        scope: "branch",
         l1: "Only on c.ts",
       };
 
@@ -363,17 +330,8 @@ describe("MadeleineLifecycle", () => {
         async observeTurn() {
           return { created: false };
         },
-        async recordCheckpoint(req) {
-          return {
-            conversation: {
-              id: "c1",
-              conversation_key: req.conversation_key,
-              compaction_epoch: 1,
-              created_at: "2026-01-01T00:00:00Z",
-              updated_at: "2026-01-01T00:00:00Z",
-            },
-            created: false,
-          };
+        async recordCheckpoint() {
+          return { created: false };
         },
         async listConversationBoundaries() {
           return [];
@@ -628,33 +586,11 @@ describe("MadeleineLifecycle", () => {
           return {
             created: true,
             current_head_by_worktree: { [realRepo]: "sha-commit" },
-            episode: {
-              id: "ep-codemode-write",
-              conversation_id: "c1",
-              conversation_key: req.conversation_key,
-              harness: "pi",
-              boundary_cursor: req.slice!.boundary_cursor,
-              compaction_epoch: 0,
-              summary_status: "pending",
-              files: [{ path: "big.ts", landed: false }],
-              entry_count: req.slice!.entries.length,
-              started_at: "2026-01-01T00:00:00Z",
-              ended_at: "2026-01-01T00:01:00Z",
-              created_at: "2026-01-01T00:01:00Z",
-            },
+            episode: { id: "ep-codemode-write" },
           };
         },
-        async recordCheckpoint(req) {
-          return {
-            conversation: {
-              id: "c1",
-              conversation_key: req.conversation_key,
-              compaction_epoch: 1,
-              created_at: "2026-01-01T00:00:00Z",
-              updated_at: "2026-01-01T00:00:00Z",
-            },
-            created: false,
-          };
+        async recordCheckpoint() {
+          return { created: false };
         },
         async listConversationBoundaries() {
           return [];

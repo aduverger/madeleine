@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/aduverger/madeleine/internal/format"
 	"github.com/aduverger/madeleine/internal/madeleine"
@@ -27,9 +26,7 @@ type pendingEpisodeResponse struct {
 
 type publishEpisodeParams struct {
 	EpisodeID   madeleine.EpisodeID `json:"episode_id"`
-	RawResponse string              `json:"raw_response,omitempty"`
-	L1          string              `json:"l1,omitempty"`
-	L2          string              `json:"l2,omitempty"`
+	RawResponse string              `json:"raw_response"`
 }
 
 type reconcileRepositoryParams struct {
@@ -123,16 +120,9 @@ func publishEpisode(ctx context.Context, service *madeleine.Service, params json
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	l1, l2 := request.L1, request.L2
-	if strings.TrimSpace(request.RawResponse) != "" {
-		if strings.TrimSpace(l1) != "" || strings.TrimSpace(l2) != "" {
-			return nil, fmt.Errorf("%w: raw_response cannot be combined with l1 or l2", madeleine.ErrInvalidState)
-		}
-		var err error
-		l1, l2, err = format.ParseSummary([]byte(request.RawResponse))
-		if err != nil {
-			return nil, err
-		}
+	l1, l2, err := format.ParseSummary([]byte(request.RawResponse))
+	if err != nil {
+		return nil, err
 	}
 	return service.PublishEpisodeSummary(ctx, request.EpisodeID, l1, l2)
 }

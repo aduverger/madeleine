@@ -61,18 +61,6 @@ func OriginDefaultRef(ctx context.Context, worktree string) (string, string, err
 	return ref, branch, nil
 }
 
-func CommitMetadata(ctx context.Context, worktree, sha string) (CommitInfo, error) {
-	out, err := run(
-		ctx, "git", worktree,
-		[]string{"show", "--no-patch", "--format=%H%x1f%ae%x1f%aI%x1f%cI%x1f%s", sha},
-		operationTimeout,
-	)
-	if err != nil {
-		return CommitInfo{}, err
-	}
-	return parseCommitLine(strings.TrimRight(string(out), "\r\n"))
-}
-
 func CommitsBetween(ctx context.Context, worktree, oldRef, newRef string, limit int) ([]CommitInfo, error) {
 	if limit <= 0 {
 		limit = 50
