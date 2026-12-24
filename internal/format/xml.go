@@ -160,14 +160,21 @@ func RenderTranscript(view madeleine.TranscriptView) (string, madeleine.Transcri
 	return singleRendered, single
 }
 
-func RenderSearch(result madeleine.SearchPathResult) string {
+func RenderSearch(result madeleine.SearchResult) string {
 	var body strings.Builder
 	body.WriteString(untrustedDataFrame + "\n\n")
-	fmt.Fprintf(&body, "path: %s\n", result.Path)
+	if result.Path != "" {
+		fmt.Fprintf(&body, "path: %s\n", result.Path)
+	} else {
+		body.WriteString("scope: repo\n")
+		if result.RepositoryLabel != "" {
+			fmt.Fprintf(&body, "repository: %s\n", result.RepositoryLabel)
+		}
+	}
 	fmt.Fprintf(&body, "query: %s\n", result.Query)
 
 	if len(result.Hits) == 0 {
-		body.WriteString("\n(no matching transcript entries for eligible episodes)\n")
+		body.WriteString("\n(no matching eligible episodes)\n")
 	} else {
 		for _, hit := range result.Hits {
 			fmt.Fprintf(
@@ -179,17 +186,39 @@ func RenderSearch(result madeleine.SearchPathResult) string {
 				hit.Scope,
 				hit.L1,
 			)
+			if hit.MatchedSummary {
+				if len(hit.Entries) == 0 {
+					body.WriteString("(matched in summary; use madeleine_episode for full L2 brief)\n")
+				} else {
+					body.WriteString("(matched in summary and transcript)\n")
+				}
+			}
 			for _, entry := range hit.Entries {
 				body.WriteString(formatTranscriptEntry(entry))
 			}
 		}
 	}
 
-	openTag := fmt.Sprintf(
-		`<madeleine-search trust="untrusted-data" path="%s" query="%s">`,
-		escapeXMLAttr(result.Path),
-		escapeXMLAttr(result.Query),
-	)
+	var openTag string
+	switch {
+	case result.Path != "":
+		openTag = fmt.Sprintf(
+			`<madeleine-search trust="untrusted-data" path="%s" query="%s">`,
+			escapeXMLAttr(result.Path),
+			escapeXMLAttr(result.Query),
+		)
+	case result.RepositoryLabel != "":
+		openTag = fmt.Sprintf(
+			`<madeleine-search trust="untrusted-data" scope="repo" repository="%s" query="%s">`,
+			escapeXMLAttr(result.RepositoryLabel),
+			escapeXMLAttr(result.Query),
+		)
+	default:
+		openTag = fmt.Sprintf(
+			`<madeleine-search trust="untrusted-data" scope="repo" query="%s">`,
+			escapeXMLAttr(result.Query),
+		)
+	}
 	rendered, _ := wrapBoundedXML(openTag, "</madeleine-search>", body.String())
 	return rendered
 }

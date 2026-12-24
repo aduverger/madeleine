@@ -7,8 +7,9 @@ import (
 )
 
 type EpisodeSearchHitRecord struct {
-	EpisodeID string
-	Entries   []EpisodeEntryRecord
+	EpisodeID      string
+	MatchedSummary bool
+	Entries        []EpisodeEntryRecord
 }
 
 func (db *DB) PageEpisodeEntries(
@@ -98,60 +99,131 @@ func (db *DB) SearchEligibleEpisodesFTS(
 		return []EpisodeSearchHitRecord{}, nil
 	}
 
+	type episodeMatch struct {
+		episodeID      string
+		bestRank       float64
+		matchedSummary bool
+		positions      map[int]bool
+	}
+	matchesByID := make(map[string]*episodeMatch)
+	recordMatch := func(episodeID string, rank float64) *episodeMatch {
+		m, exists := matchesByID[episodeID]
+		if !exists {
+			m = &episodeMatch{
+				episodeID: episodeID,
+				bestRank:  rank,
+			}
+			matchesByID[episodeID] = m
+		} else if rank < m.bestRank {
+			m.bestRank = rank
+		}
+		return m
+	}
+
 	args := make([]any, 0, len(episodeIDs)+2)
 	args = append(args, ftsQuery)
 	for _, id := range episodeIDs {
 		args = append(args, id)
 	}
 	args = append(args, maxMatches)
+	inClause := placeholders(len(episodeIDs))
 
+	// 1. Search synthesized L1/L2 summaries.
 	//nolint:gosec // placeholders are static question marks
-	query := `
-		SELECT e.episode_id, e.position
+	summaryQuery := `
+		SELECT e.id, bm25(episodes_fts) AS rank
+		FROM episodes_fts
+		JOIN episodes e ON e.rowid = episodes_fts.rowid
+		WHERE episodes_fts MATCH ?
+		  AND e.id IN (` + inClause + `)
+		ORDER BY rank, e.ended_at DESC, e.id DESC
+		LIMIT ?`
+	if err := func() error {
+		rows, err := db.db.QueryContext(ctx, summaryQuery, args...)
+		if err != nil {
+			return wrapSQLiteError(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				episodeID string
+				rank      float64
+			)
+			if err := rows.Scan(&episodeID, &rank); err != nil {
+				return wrapSQLiteError(err)
+			}
+			recordMatch(episodeID, rank).matchedSummary = true
+		}
+		return wrapSQLiteError(rows.Err())
+	}(); err != nil {
+		return nil, err
+	}
+
+	// 2. Search verbatim transcript entries.
+	//nolint:gosec // placeholders are static question marks
+	entryQuery := `
+		SELECT e.episode_id, e.position, bm25(episode_entries_fts) AS rank
 		FROM episode_entries_fts
 		JOIN episode_entries e ON e.id = episode_entries_fts.rowid
 		WHERE episode_entries_fts MATCH ?
-		  AND e.episode_id IN (` + placeholders(len(episodeIDs)) + `)
-		ORDER BY bm25(episode_entries_fts), e.position ASC
+		  AND e.episode_id IN (` + inClause + `)
+		ORDER BY rank, e.position ASC
 		LIMIT ?`
-	rows, err := db.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, wrapSQLiteError(err)
-	}
-	defer rows.Close()
-
-	var orderedEpisodeIDs []string
-	matchedByEpisode := make(map[string]map[int]bool)
-	for rows.Next() {
-		var (
-			episodeID string
-			position  int
-		)
-		if err := rows.Scan(&episodeID, &position); err != nil {
-			return nil, wrapSQLiteError(err)
-		}
-		positions, exists := matchedByEpisode[episodeID]
-		if !exists {
-			positions = make(map[int]bool)
-			matchedByEpisode[episodeID] = positions
-			orderedEpisodeIDs = append(orderedEpisodeIDs, episodeID)
-		}
-		positions[position] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, wrapSQLiteError(err)
-	}
-
-	hits := make([]EpisodeSearchHitRecord, 0, len(orderedEpisodeIDs))
-	for _, episodeID := range orderedEpisodeIDs {
-		entries, err := db.loadEntriesWithNeighbors(ctx, episodeID, matchedByEpisode[episodeID])
+	if err := func() error {
+		rows, err := db.db.QueryContext(ctx, entryQuery, args...)
 		if err != nil {
-			return nil, err
+			return wrapSQLiteError(err)
 		}
-		if len(entries) > 0 {
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				episodeID string
+				position  int
+				rank      float64
+			)
+			if err := rows.Scan(&episodeID, &position, &rank); err != nil {
+				return wrapSQLiteError(err)
+			}
+			m := recordMatch(episodeID, rank)
+			if m.positions == nil {
+				m.positions = make(map[int]bool)
+			}
+			m.positions[position] = true
+		}
+		return wrapSQLiteError(rows.Err())
+	}(); err != nil {
+		return nil, err
+	}
+
+	ordered := make([]*episodeMatch, 0, len(matchesByID))
+	for _, m := range matchesByID {
+		ordered = append(ordered, m)
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].bestRank != ordered[j].bestRank {
+			return ordered[i].bestRank < ordered[j].bestRank
+		}
+		return ordered[i].episodeID > ordered[j].episodeID
+	})
+	if maxMatches > 0 && len(ordered) > maxMatches {
+		ordered = ordered[:maxMatches]
+	}
+
+	hits := make([]EpisodeSearchHitRecord, 0, len(ordered))
+	for _, m := range ordered {
+		var entries []EpisodeEntryRecord
+		if len(m.positions) > 0 {
+			var err error
+			entries, err = db.loadEntriesWithNeighbors(ctx, m.episodeID, m.positions)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if m.matchedSummary || len(entries) > 0 {
 			hits = append(hits, EpisodeSearchHitRecord{
-				EpisodeID: episodeID,
-				Entries:   entries,
+				EpisodeID:      m.episodeID,
+				MatchedSummary: m.matchedSummary,
+				Entries:        entries,
 			})
 		}
 	}

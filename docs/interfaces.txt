@@ -13,7 +13,7 @@ func BuildSummaryPrompt(pending madeleine.PendingEpisode) string
 func ParseSummary(raw []byte) (string, string, error)
 func RenderContext(contexts []madeleine.FileContext) string
 func RenderEpisode(episode madeleine.Episode) string
-func RenderSearch(result madeleine.SearchPathResult) string
+func RenderSearch(result madeleine.SearchResult) string
 func RenderTranscript(view madeleine.TranscriptView) (string, madeleine.TranscriptView)
 
 === internal/gitcmd ===
@@ -197,23 +197,25 @@ type RecordCheckpointResult struct {
 	Created      bool         `json:"created"`
 }
 type SearchHit struct {
-	EpisodeID EpisodeID         `json:"episode_id"`
-	EndedAt   time.Time         `json:"ended_at"`
-	Harness   Harness           `json:"harness"`
-	Scope     VisibilityScope   `json:"scope"`
-	L1        string            `json:"l1"`
-	Entries   []TranscriptEntry `json:"entries"`
+	EpisodeID      EpisodeID         `json:"episode_id"`
+	EndedAt        time.Time         `json:"ended_at"`
+	Harness        Harness           `json:"harness"`
+	Scope          VisibilityScope   `json:"scope"`
+	L1             string            `json:"l1"`
+	MatchedSummary bool              `json:"matched_summary,omitempty"`
+	Entries        []TranscriptEntry `json:"entries,omitempty"`
 }
-type SearchPathRequest struct {
+type SearchRequest struct {
 	RepositoryRoot  string           `json:"repository_root,omitempty"`
-	Path            string           `json:"path"`
+	Path            string           `json:"path,omitempty"`
 	Query           string           `json:"query"`
 	ConversationKey *ConversationKey `json:"conversation_key,omitempty"`
 }
-type SearchPathResult struct {
-	Path  string      `json:"path"`
-	Query string      `json:"query"`
-	Hits  []SearchHit `json:"hits"`
+type SearchResult struct {
+	RepositoryLabel string      `json:"repository_label,omitempty"`
+	Path            string      `json:"path,omitempty"`
+	Query           string      `json:"query"`
+	Hits            []SearchHit `json:"hits"`
 }
 type Service struct {
 }
@@ -228,7 +230,7 @@ type Service struct {
     func (s *Service) ReconcileRepository(ctx context.Context, repositoryRoot string, batchLimit int) (ReconcileResult, error)
     func (s *Service) RecordCheckpoint(ctx context.Context, request RecordCheckpointRequest) (RecordCheckpointResult, error)
     func (s *Service) SchemaVersion(ctx context.Context) (int, error)
-    func (s *Service) SearchPath(ctx context.Context, request SearchPathRequest) (SearchPathResult, error)
+    func (s *Service) SearchEpisodes(ctx context.Context, request SearchRequest) (SearchResult, error)
     func (s *Service) Status(ctx context.Context) (StatusSummary, error)
 type StatusSummary struct {
 	Repositories      int `json:"repositories"`
@@ -298,7 +300,7 @@ func Normalize(worktreeRoot, input string) (string, error)
 const OutcomeInvalidRequest Outcome
 const OutcomeOperationFailure Outcome
 const OutcomeSuccess Outcome
-const ProtocolVersion = 4
+const ProtocolVersion = 5
 func Run(ctx context.Context, method string, input io.Reader, output, diagnostics io.Writer, home string) Outcome
 type Outcome uint8
 
@@ -324,6 +326,7 @@ type DB struct {
     func (db *DB) FindRepositoryIDByAlias(ctx context.Context, kind, value string) (string, bool, error)
     func (db *DB) GetEpisode(ctx context.Context, episodeID string) (EpisodeRecord, bool, error)
     func (db *DB) LandedEpisodesForPath(ctx context.Context, repositoryID, path string, excludeConversationID string, excludeCompactionEpoch int, limit int) ([]PathEpisodeCandidate, error)
+    func (db *DB) LandedEpisodesForRepo(ctx context.Context, repositoryID string, excludeConversationID string, excludeCompactionEpoch int, limit int) ([]PathEpisodeCandidate, error)
     func (db *DB) ListConversationBoundaries(ctx context.Context, harness, externalID string) ([]string, error)
     func (db *DB) ListPendingEpisodes(ctx context.Context, limit int) ([]PendingEpisodeRecord, error)
     func (db *DB) ListUnlandedCommitsBatch(ctx context.Context, repositoryID string, limit int) ([]EpisodeCommitRecord, error)
@@ -335,6 +338,7 @@ type DB struct {
     func (db *DB) SearchEpisodeEntriesFTS(ctx context.Context, episodeID string, rawQuery string, maxMatches int) ([]EpisodeEntryRecord, error)
     func (db *DB) StatusSummary(ctx context.Context) (StatusSummaryRecord, error)
     func (db *DB) UnlandedCandidatesForPath(ctx context.Context, repositoryID, path string, excludeConversationID string, excludeCompactionEpoch int) ([]PathEpisodeCandidate, error)
+    func (db *DB) UnlandedCandidatesForRepo(ctx context.Context, repositoryID string, excludeConversationID string, excludeCompactionEpoch int) ([]PathEpisodeCandidate, error)
     func (db *DB) WithTransaction(ctx context.Context, operation func(*Tx) error) error
 type EpisodeCommitRecord struct {
 	ID            int64
@@ -382,8 +386,9 @@ type EpisodeRecord struct {
 	EntryCount      int
 }
 type EpisodeSearchHitRecord struct {
-	EpisodeID string
-	Entries   []EpisodeEntryRecord
+	EpisodeID      string
+	MatchedSummary bool
+	Entries        []EpisodeEntryRecord
 }
 type PathEpisodeCandidate struct {
 	EpisodeID       string

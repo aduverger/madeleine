@@ -308,20 +308,20 @@ func TestRenderSearch(t *testing.T) {
 	ts := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
 
 	t.Run("empty hits", func(t *testing.T) {
-		got := RenderSearch(madeleine.SearchPathResult{
+		got := RenderSearch(madeleine.SearchResult{
 			Path:  "a/b.go",
 			Query: `"timeout" & retry`,
 		})
 		if !strings.HasPrefix(got, `<madeleine-search trust="untrusted-data" path="a/b.go" query="&quot;timeout&quot; &amp; retry">`) {
 			t.Fatalf("open tag mismatch:\n%s", got)
 		}
-		if !strings.Contains(got, "(no matching transcript entries for eligible episodes)") {
+		if !strings.Contains(got, "(no matching eligible episodes)") {
 			t.Fatalf("missing empty notice:\n%s", got)
 		}
 	})
 
 	t.Run("hits use canonical RFC3339 timestamps", func(t *testing.T) {
-		got := RenderSearch(madeleine.SearchPathResult{
+		got := RenderSearch(madeleine.SearchResult{
 			Path:  "service.go",
 			Query: "jitter",
 			Hits: []madeleine.SearchHit{
@@ -344,6 +344,45 @@ func TestRenderSearch(t *testing.T) {
 		} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("RenderSearch missing %q in:\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("repo-wide scope and summary-matched hits", func(t *testing.T) {
+		got := RenderSearch(madeleine.SearchResult{
+			RepositoryLabel: "github.com/acme/app",
+			Query:           "circuit breaker",
+			Hits: []madeleine.SearchHit{
+				{
+					EpisodeID:      "ep-sum",
+					EndedAt:        ts,
+					Harness:        madeleine.HarnessAGY,
+					Scope:          madeleine.ScopeLanded,
+					L1:             "Adopted circuit breaker.",
+					MatchedSummary: true,
+				},
+				{
+					EpisodeID:      "ep-both",
+					EndedAt:        ts,
+					Harness:        madeleine.HarnessPi,
+					Scope:          madeleine.ScopeBranch,
+					L1:             "Tuned circuit breaker threshold.",
+					MatchedSummary: true,
+					Entries: []madeleine.TranscriptEntry{
+						{Position: 2, Kind: madeleine.TranscriptEntryAssistant, Text: "Threshold set to 5.", Matched: true},
+					},
+				},
+			},
+		})
+		for _, want := range []string{
+			`<madeleine-search trust="untrusted-data" scope="repo" repository="github.com/acme/app" query="circuit breaker">`,
+			"scope: repo\nrepository: github.com/acme/app\nquery: circuit breaker\n",
+			"(matched in summary; use madeleine_episode for full L2 brief)\n",
+			"(matched in summary and transcript)\n",
+			"[2] assistant [match]:\nThreshold set to 5.",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("RenderSearch repo-wide missing %q in:\n%s", want, got)
 			}
 		}
 	})

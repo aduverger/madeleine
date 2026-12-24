@@ -31,7 +31,7 @@ func (s *Service) ContextForPath(ctx context.Context, request ContextRequest) (F
 		return FileContext{}, err
 	}
 
-	summaries, err := s.eligibleEpisodesForPath(
+	summaries, err := s.eligibleEpisodes(
 		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey, maxEpisodesPerPath,
 	)
 	if err != nil {
@@ -61,34 +61,46 @@ func (s *Service) ContextForPath(ctx context.Context, request ContextRequest) (F
 	}, nil
 }
 
-func (s *Service) SearchPath(ctx context.Context, request SearchPathRequest) (SearchPathResult, error) {
+func (s *Service) SearchEpisodes(ctx context.Context, request SearchRequest) (SearchResult, error) {
 	query := strings.TrimSpace(request.Query)
-	if strings.TrimSpace(request.Path) == "" || query == "" {
-		return SearchPathResult{}, wrapError("search path", request.Path, ErrInvalidState)
+	rawPath := strings.TrimSpace(request.Path)
+	repoRoot := strings.TrimSpace(request.RepositoryRoot)
+	if query == "" || (rawPath == "" && repoRoot == "") {
+		return SearchResult{}, wrapError("search episodes", request.Path, ErrInvalidState)
 	}
 
-	repo, err := s.resolveRepository(ctx, request.RepositoryRoot, request.Path)
+	repo, err := s.resolveRepository(ctx, repoRoot, rawPath)
 	if err != nil {
-		return SearchPathResult{}, err
+		return SearchResult{}, err
 	}
 
-	normalizedPath, err := repopath.Normalize(repo.worktreeRoot, request.Path)
+	var normalizedPath string
+	if rawPath != "" {
+		normalizedPath, err = repopath.Normalize(repo.worktreeRoot, rawPath)
+		if err != nil {
+			return SearchResult{}, err
+		}
+	}
+
+	labels, err := s.repositoryLabels(ctx, []string{repo.id})
 	if err != nil {
-		return SearchPathResult{}, err
+		return SearchResult{}, wrapError("search episodes", normalizedPath, err)
 	}
+	repoLabel := labels[repo.id]
 
-	eligible, err := s.eligibleEpisodesForPath(
+	eligible, err := s.eligibleEpisodes(
 		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey, searchEligibleLimit,
 	)
 	if err != nil {
-		return SearchPathResult{}, wrapError("search path", normalizedPath, err)
+		return SearchResult{}, wrapError("search episodes", normalizedPath, err)
 	}
 
 	if len(eligible) == 0 {
-		return SearchPathResult{
-			Path:  normalizedPath,
-			Query: query,
-			Hits:  []SearchHit{},
+		return SearchResult{
+			RepositoryLabel: repoLabel,
+			Path:            normalizedPath,
+			Query:           query,
+			Hits:            []SearchHit{},
 		}, nil
 	}
 
@@ -102,34 +114,36 @@ func (s *Service) SearchPath(ctx context.Context, request SearchPathRequest) (Se
 
 	hitRecords, err := s.database.SearchEligibleEpisodesFTS(ctx, episodeIDs, query, pathSearchMaxHits)
 	if err != nil {
-		return SearchPathResult{}, wrapError("search path", normalizedPath, err)
+		return SearchResult{}, wrapError("search episodes", normalizedPath, err)
 	}
 
 	hits := make([]SearchHit, 0, len(hitRecords))
 	for _, rec := range hitRecords {
 		entries, err := decodeTranscriptEntries(rec.Entries)
 		if err != nil {
-			return SearchPathResult{}, wrapError("search path", rec.EpisodeID, err)
+			return SearchResult{}, wrapError("search episodes", rec.EpisodeID, err)
 		}
 		summary := summaryByEpisodeID[rec.EpisodeID]
 		hits = append(hits, SearchHit{
-			EpisodeID: summary.EpisodeID,
-			EndedAt:   summary.EndedAt,
-			Harness:   summary.Harness,
-			Scope:     summary.Scope,
-			L1:        summary.L1,
-			Entries:   entries,
+			EpisodeID:      summary.EpisodeID,
+			EndedAt:        summary.EndedAt,
+			Harness:        summary.Harness,
+			Scope:          summary.Scope,
+			L1:             summary.L1,
+			MatchedSummary: rec.MatchedSummary,
+			Entries:        entries,
 		})
 	}
 
-	return SearchPathResult{
-		Path:  normalizedPath,
-		Query: query,
-		Hits:  hits,
+	return SearchResult{
+		RepositoryLabel: repoLabel,
+		Path:            normalizedPath,
+		Query:           query,
+		Hits:            hits,
 	}, nil
 }
 
-func (s *Service) eligibleEpisodesForPath(
+func (s *Service) eligibleEpisodes(
 	ctx context.Context,
 	repoID, worktreeRoot, path string,
 	callerKey *ConversationKey,
@@ -152,18 +166,37 @@ func (s *Service) eligibleEpisodesForPath(
 		}
 	}
 
-	landedCandidates, err := s.database.LandedEpisodesForPath(
-		ctx, repoID, path, callerConversationID, callerCompactionEpoch, limit,
+	var (
+		landedCandidates   []store.PathEpisodeCandidate
+		unlandedCandidates []store.PathEpisodeCandidate
+		err                error
 	)
-	if err != nil {
-		return nil, err
-	}
-
-	unlandedCandidates, err := s.database.UnlandedCandidatesForPath(
-		ctx, repoID, path, callerConversationID, callerCompactionEpoch,
-	)
-	if err != nil {
-		return nil, err
+	if path != "" {
+		landedCandidates, err = s.database.LandedEpisodesForPath(
+			ctx, repoID, path, callerConversationID, callerCompactionEpoch, limit,
+		)
+		if err != nil {
+			return nil, err
+		}
+		unlandedCandidates, err = s.database.UnlandedCandidatesForPath(
+			ctx, repoID, path, callerConversationID, callerCompactionEpoch,
+		)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		landedCandidates, err = s.database.LandedEpisodesForRepo(
+			ctx, repoID, callerConversationID, callerCompactionEpoch, limit,
+		)
+		if err != nil {
+			return nil, err
+		}
+		unlandedCandidates, err = s.database.UnlandedCandidatesForRepo(
+			ctx, repoID, callerConversationID, callerCompactionEpoch,
+		)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Only load episode_commits if there are unlanded candidates or pending landed candidates

@@ -11,7 +11,7 @@ import {
   type RenderedSearchResult,
   type RenderedTranscript,
   RPCClient,
-  type SearchPathRequest,
+  type SearchEpisodesRequest,
   type StatusSummary,
 } from "./rpc.ts";
 import { registerSearchTool } from "./search-tool.ts";
@@ -27,7 +27,7 @@ export interface MadeleineClient extends LifecycleClient {
     options?: { query?: string; offset?: number },
     signal?: AbortSignal,
   ): Promise<RenderedTranscript>;
-  searchPath(request: SearchPathRequest, signal?: AbortSignal): Promise<RenderedSearchResult>;
+  searchEpisodes(request: SearchEpisodesRequest, signal?: AbortSignal): Promise<RenderedSearchResult>;
 }
 
 const requiredDoctorChecks = [
@@ -61,8 +61,11 @@ export function registerMadeleine(
         disabledMessage = binaryInstallMessage;
       }
     }
-    if (!enabled && ctx.hasUI) {
-      ctx.ui.notify(disabledMessage, "warning");
+    if (!enabled) {
+      detection = undefined;
+      if (ctx.hasUI) {
+        ctx.ui.notify(disabledMessage, "warning");
+      }
     }
   };
 

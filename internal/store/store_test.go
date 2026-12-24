@@ -54,7 +54,7 @@ func TestOpenMigratesAndReopensStore(t *testing.T) {
 
 	for _, table := range []string{
 		"repositories", "repository_aliases", "conversations",
-		"episodes", "episode_entries", "episode_entries_fts",
+		"episodes", "episodes_fts", "episode_entries", "episode_entries_fts",
 		"episode_files", "episode_commits",
 	} {
 		if !databaseObjectExists(t, reopened.db, "table", table) {
@@ -74,8 +74,8 @@ func TestOpenMigratesAndReopensStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 1 {
-		t.Fatalf("fresh schema version = %d, want 1", version)
+	if version != 2 {
+		t.Fatalf("fresh schema version = %d, want 2", version)
 	}
 }
 
@@ -169,6 +169,99 @@ func TestFTS5IndexesNeighborsAndCascadesOnDelete(t *testing.T) {
 	}
 	if ftsCount != 0 {
 		t.Fatalf("fts count after cascade delete = %d, want 0", ftsCount)
+	}
+}
+
+func TestEpisodesFTSMigrationBackfillTriggersAndMergedSearch(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	home := t.TempDir()
+	dbPath := filepath.Join(home, databaseName)
+
+	// Start with a v1-only database containing both a published and a pending episode.
+	rawDB, err := openSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1SQL, err := embeddedMigrations.ReadFile("migrations/001_init.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Only := fstest.MapFS{
+		"migrations/001_init.sql": {Data: v1SQL},
+	}
+	if err := migrate(ctx, rawDB, v1Only); err != nil {
+		t.Fatalf("migrate v1: %v", err)
+	}
+
+	now := time.Now().UTC()
+	nowStr := timestamp(now)
+	if _, err := rawDB.ExecContext(ctx, `
+		INSERT INTO conversations(id, harness, external_id, compaction_epoch, created_at, updated_at)
+		VALUES ('conv-1', 'agy', 'ext-1', 0, ?, ?);
+		INSERT INTO episodes(id, conversation_id, boundary_cursor, compaction_epoch, summary_status, l1, l2, started_at, ended_at, created_at, published_at)
+		VALUES
+			('ep-pub', 'conv-1', 'c1', 0, 'published', 'Adopted circuit breaker pattern.', 'Rejected naive retry loop because of cascading-meltdown-risk.', ?, ?, ?, ?),
+			('ep-pend', 'conv-1', 'c2', 0, 'pending', NULL, NULL, ?, ?, ?, NULL);
+		INSERT INTO episode_entries(episode_id, position, kind, text, meta_json)
+		VALUES
+			('ep-pub', 0, 'assistant', 'ordinary implementation turn', '{}'),
+			('ep-pend', 0, 'assistant', 'discussing cascading-meltdown-risk in raw transcript', '{}');
+	`, nowStr, nowStr, nowStr, nowStr, nowStr, nowStr, nowStr, nowStr, nowStr); err != nil {
+		t.Fatalf("seed v1 data: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopening via Open applies 002_episodes_fts.sql and rebuilds episodes_fts.
+	database := openTestStore(t, home)
+	defer database.Close()
+
+	// SearchEligibleEpisodesFTS finds both the summary-only hit (ep-pub) and the entry-only hit (ep-pend).
+	hits, err := database.SearchEligibleEpisodesFTS(ctx, []string{"ep-pub", "ep-pend"}, "cascading-meltdown-risk", 10)
+	if err != nil {
+		t.Fatalf("SearchEligibleEpisodesFTS: %v", err)
+	}
+	if len(hits) != 2 {
+		t.Fatalf("hits = %#v, want 2 hits", hits)
+	}
+	hitsByID := make(map[string]EpisodeSearchHitRecord, len(hits))
+	for _, h := range hits {
+		hitsByID[h.EpisodeID] = h
+	}
+	if !hitsByID["ep-pub"].MatchedSummary || len(hitsByID["ep-pub"].Entries) != 0 {
+		t.Fatalf("ep-pub hit = %#v, want MatchedSummary=true and 0 entries", hitsByID["ep-pub"])
+	}
+	if hitsByID["ep-pend"].MatchedSummary || len(hitsByID["ep-pend"].Entries) != 1 {
+		t.Fatalf("ep-pend hit = %#v, want MatchedSummary=false and 1 entry", hitsByID["ep-pend"])
+	}
+
+	// Publishing ep-pend updates episodes_fts via trigger so it now matches both summary and transcript.
+	if err := database.WithTransaction(ctx, func(tx *Tx) error {
+		published, err := tx.PublishEpisodeSummary(ctx, "ep-pend", "Prevented cascading-meltdown-risk.", "Full rationale.", now)
+		if err != nil || !published {
+			t.Fatalf("PublishEpisodeSummary = %v, %v", published, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	combinedHits, err := database.SearchEligibleEpisodesFTS(ctx, []string{"ep-pend"}, "cascading-meltdown-risk", 10)
+	if err != nil {
+		t.Fatalf("combined search: %v", err)
+	}
+	if len(combinedHits) != 1 || !combinedHits[0].MatchedSummary || len(combinedHits[0].Entries) != 1 {
+		t.Fatalf("combinedHits = %#v, want MatchedSummary=true and 1 entry", combinedHits)
+	}
+
+	// Deleting an episode cleans episodes_fts and passes FTS5 integrity-check.
+	if _, err := database.db.ExecContext(ctx, "DELETE FROM episodes WHERE id = 'ep-pub'"); err != nil {
+		t.Fatalf("delete episode: %v", err)
+	}
+	if _, err := database.db.ExecContext(ctx, "INSERT INTO episodes_fts(episodes_fts) VALUES('integrity-check')"); err != nil {
+		t.Fatalf("episodes_fts integrity-check failed: %v", err)
 	}
 }
 

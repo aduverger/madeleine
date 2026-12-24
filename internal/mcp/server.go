@@ -226,19 +226,21 @@ func (s *Server) callSearch(ctx context.Context, rawArgs json.RawMessage) toolCa
 		Query          string `json:"query"`
 		RepositoryRoot string `json:"repository_root"`
 	}
-	if err := json.Unmarshal(rawArgs, &args); err != nil ||
-		strings.TrimSpace(args.Path) == "" ||
-		strings.TrimSpace(args.Query) == "" {
-		return toolError("path and query are required")
+	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Query) == "" {
+		return toolError("query is required")
 	}
 
 	targetPath := strings.TrimSpace(args.Path)
 	repoRoot := strings.TrimSpace(args.RepositoryRoot)
-	if repoRoot == "" && !filepath.IsAbs(targetPath) && s.workDir != "" {
-		targetPath = filepath.Join(s.workDir, targetPath)
+	if targetPath != "" {
+		if repoRoot == "" && !filepath.IsAbs(targetPath) && s.workDir != "" {
+			targetPath = filepath.Join(s.workDir, targetPath)
+		}
+	} else if repoRoot == "" {
+		repoRoot = s.workDir
 	}
 
-	result, err := s.service.SearchPath(ctx, madeleine.SearchPathRequest{
+	result, err := s.service.SearchEpisodes(ctx, madeleine.SearchRequest{
 		RepositoryRoot: repoRoot,
 		Path:           targetPath,
 		Query:          args.Query,
@@ -292,24 +294,24 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "madeleine_search",
-			Description: "Run an FTS5 search across all eligible Madeleine Episode transcripts that modified a specific file path.",
+			Description: "Run an FTS5 search across eligible Madeleine Episode summaries (L1/L2) and transcripts in a repository, optionally scoped to a specific file path.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"path": map[string]any{
 						"type":        "string",
-						"description": "Absolute or repository-relative file path.",
+						"description": "Optional absolute or repository-relative file path. Omit to search across the whole repository.",
 					},
 					"query": map[string]any{
 						"type":        "string",
-						"description": "Search terms to match inside eligible Episode transcripts.",
+						"description": "Search terms to match inside eligible Episode summaries and transcripts.",
 					},
 					"repository_root": map[string]any{
 						"type":        "string",
-						"description": "Optional Git repository root when path is repository-relative.",
+						"description": "Optional Git repository root (defaults to the server working directory when path is omitted or relative).",
 					},
 				},
-				"required":             []string{"path", "query"},
+				"required":             []string{"query"},
 				"additionalProperties": false,
 			},
 		},

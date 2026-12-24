@@ -88,6 +88,10 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 			"name":      "madeleine_search",
 			"arguments": map[string]any{"path": filePath, "query": "backoff-jitter"},
 		}),
+		mustMarshalRPC(t, 7, "tools/call", map[string]any{
+			"name":      "madeleine_search",
+			"arguments": map[string]any{"repository_root": repo, "query": "attempt to verify escaping"},
+		}),
 	}
 
 	var output bytes.Buffer
@@ -97,8 +101,8 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
-	if len(lines) != 6 {
-		t.Fatalf("got %d responses (notification should produce none), want 6:\n%s", len(lines), output.String())
+	if len(lines) != 7 {
+		t.Fatalf("got %d responses (notification should produce none), want 7:\n%s", len(lines), output.String())
 	}
 
 	// 1. initialize
@@ -157,6 +161,14 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 		!strings.Contains(searchText, string(created.Episode.ID)) ||
 		!strings.Contains(searchText, "[10] assistant [match]:") {
 		t.Fatalf("search output = %q", searchText)
+	}
+
+	// 7. repo-wide madeleine_search (path omitted) matches synthesized L2 summary.
+	repoSearchText := extractToolText(t, lines[6])
+	if !strings.Contains(repoSearchText, `scope="repo"`) ||
+		!strings.Contains(repoSearchText, string(created.Episode.ID)) ||
+		!strings.Contains(repoSearchText, "(matched in summary; use madeleine_episode for full L2 brief)") {
+		t.Fatalf("repo-wide search output = %q", repoSearchText)
 	}
 }
 

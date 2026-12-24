@@ -13,7 +13,7 @@ import (
 
 func TestProtocolGoldenShapes(t *testing.T) {
 	t.Run("request", func(t *testing.T) {
-		params, err := decodeRequest(strings.NewReader(`{"protocol_version":4,"params":{"episode_id":"ep-1"}}`))
+		params, err := decodeRequest(strings.NewReader(`{"protocol_version":5,"params":{"episode_id":"ep-1"}}`))
 		if err != nil {
 			t.Fatalf("decodeRequest() error = %v", err)
 		}
@@ -30,12 +30,12 @@ func TestProtocolGoldenShapes(t *testing.T) {
 		{
 			name:     "success",
 			response: successResponse(map[string]any{}),
-			want:     `{"protocol_version":4,"ok":true,"result":{}}` + "\n",
+			want:     `{"protocol_version":5,"ok":true,"result":{}}` + "\n",
 		},
 		{
 			name:     "error",
 			response: errorResponse(operationError(codeInvalidState, "operation is not valid in the current state")),
-			want:     `{"protocol_version":4,"ok":false,"error":{"code":"invalid_state","message":"operation is not valid in the current state"}}` + "\n",
+			want:     `{"protocol_version":5,"ok":false,"error":{"code":"invalid_state","message":"operation is not valid in the current state"}}` + "\n",
 		},
 	}
 	for _, test := range tests {
@@ -61,11 +61,11 @@ func TestRunRejectsInvalidProtocolInput(t *testing.T) {
 		{name: "malformed", input: `{`, code: codeInvalidRequest},
 		{name: "array", input: `[]`, code: codeInvalidRequest},
 		{name: "missing version", input: `{"params":{}}`, code: codeUnsupportedProtocol},
-		{name: "legacy v3 version", input: `{"protocol_version":3,"params":{}}`, code: codeUnsupportedProtocol},
-		{name: "future version", input: `{"protocol_version":5,"params":{}}`, code: codeUnsupportedProtocol},
-		{name: "missing params", input: `{"protocol_version":4}`, code: codeInvalidRequest},
-		{name: "null params", input: `{"protocol_version":4,"params":null}`, code: codeInvalidRequest},
-		{name: "trailing JSON", input: `{"protocol_version":4,"params":{}} {}`, code: codeInvalidRequest},
+		{name: "legacy v4 version", input: `{"protocol_version":4,"params":{}}`, code: codeUnsupportedProtocol},
+		{name: "future version", input: `{"protocol_version":6,"params":{}}`, code: codeUnsupportedProtocol},
+		{name: "missing params", input: `{"protocol_version":5}`, code: codeInvalidRequest},
+		{name: "null params", input: `{"protocol_version":5,"params":null}`, code: codeInvalidRequest},
+		{name: "trailing JSON", input: `{"protocol_version":5,"params":{}} {}`, code: codeInvalidRequest},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -85,7 +85,7 @@ func TestRunRejectsInvalidProtocolInput(t *testing.T) {
 }
 
 func TestRunMethodValidation(t *testing.T) {
-	request := `{"protocol_version":4,"params":{}}`
+	request := `{"protocol_version":5,"params":{}}`
 
 	t.Run("unknown method", func(t *testing.T) {
 		var output, diagnostics bytes.Buffer
@@ -98,9 +98,9 @@ func TestRunMethodValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("removed capture method", func(t *testing.T) {
+	t.Run("removed path.search method", func(t *testing.T) {
 		var output, diagnostics bytes.Buffer
-		outcome := Run(context.Background(), "capture.start", strings.NewReader(request), &output, &diagnostics, "")
+		outcome := Run(context.Background(), "path.search", strings.NewReader(request), &output, &diagnostics, "")
 		if outcome != OutcomeInvalidRequest || !strings.Contains(output.String(), `"code":"unknown_method"`) {
 			t.Fatalf("outcome = %d, stdout = %q", outcome, output.String())
 		}
@@ -109,7 +109,7 @@ func TestRunMethodValidation(t *testing.T) {
 	t.Run("invalid params", func(t *testing.T) {
 		var output, diagnostics bytes.Buffer
 		outcome := Run(context.Background(), "episode.get", strings.NewReader(
-			`{"protocol_version":4,"params":[]}`,
+			`{"protocol_version":5,"params":[]}`,
 		), &output, &diagnostics, t.TempDir())
 		if outcome != OutcomeInvalidRequest || !strings.Contains(output.String(), `"code":"invalid_request"`) {
 			t.Fatalf("outcome = %d, stdout = %q", outcome, output.String())
@@ -122,7 +122,7 @@ func TestRunMethodValidation(t *testing.T) {
 	t.Run("unknown fields ignored", func(t *testing.T) {
 		var output, diagnostics bytes.Buffer
 		outcome := Run(context.Background(), "episode.get", strings.NewReader(
-			`{"protocol_version":4,"params":{"episode_id":"missing","extra":true},"extra":true}`,
+			`{"protocol_version":5,"params":{"episode_id":"missing","extra":true},"extra":true}`,
 		), &output, &diagnostics, t.TempDir())
 		if outcome != OutcomeOperationFailure || !strings.Contains(output.String(), `"code":"not_found"`) {
 			t.Fatalf("outcome = %d, stdout = %q", outcome, output.String())

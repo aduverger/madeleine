@@ -1,11 +1,11 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-import { AdapterError, type RenderedSearchResult, type SearchPathRequest } from "./rpc.ts";
+import { AdapterError, type RenderedSearchResult, type SearchEpisodesRequest } from "./rpc.ts";
 import { resolvePiToolPath, type WorkspaceTracker } from "./workspace.ts";
 
 interface SearchClient {
-  searchPath(request: SearchPathRequest, signal?: AbortSignal): Promise<RenderedSearchResult>;
+  searchEpisodes(request: SearchEpisodesRequest, signal?: AbortSignal): Promise<RenderedSearchResult>;
 }
 
 export function registerSearchTool(
@@ -19,11 +19,22 @@ export function registerSearchTool(
     name: "madeleine_search",
     label: "Madeleine Search",
     description:
-      "Search across all eligible Madeleine Episode transcripts that modified a specific file path using SQLite FTS5.",
+      "Search across eligible Madeleine Episode summaries (L1/L2) and transcripts in a repository using SQLite FTS5, optionally scoped to a specific file path.",
     parameters: Type.Object(
       {
-        path: Type.String({ description: "Absolute or workspace-relative file path to search history for" }),
-        query: Type.String({ description: "Search terms to match inside eligible Episode transcripts" }),
+        path: Type.Optional(
+          Type.String({
+            description: "Optional absolute or workspace-relative file path; omit to search across the whole repository",
+          }),
+        ),
+        query: Type.String({
+          description: "Search terms to match inside eligible Episode summaries and transcripts",
+        }),
+        repository_root: Type.Optional(
+          Type.String({
+            description: "Optional Git repository root directory (defaults to the current workspace)",
+          }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -33,24 +44,34 @@ export function registerSearchTool(
       const query = params.query.trim();
       if (!query) throw new Error("Search query must not be empty.");
 
-      let resolvedPath: string;
+      const rawPath = params.path?.trim() ?? "";
+      const rawRepoRoot = params.repository_root?.trim() ?? "";
+
+      let resolvedRepoTarget: string | undefined;
+      let resolvedPath: string | undefined;
       try {
-        resolvedPath = await resolvePiToolPath(params.path, ctx.cwd);
+        if (rawRepoRoot) {
+          resolvedRepoTarget = await resolvePiToolPath(rawRepoRoot, ctx.cwd);
+        }
+        if (rawPath) {
+          resolvedPath = await resolvePiToolPath(rawPath, resolvedRepoTarget ?? ctx.cwd);
+        }
       } catch {
         throw new Error("Madeleine could not resolve that path.");
       }
 
-      const worktree = await workspace.resolveForPath(resolvedPath, signal);
+      const worktreeTarget = resolvedRepoTarget ?? resolvedPath ?? ctx.cwd;
+      const worktree = await workspace.resolveForPath(worktreeTarget, signal);
       if (!worktree) {
         throw new Error("Path is not inside a Git repository.");
       }
 
       try {
         const externalID = currentExternalID();
-        const res = await client.searchPath(
+        const res = await client.searchEpisodes(
           {
             repository_root: worktree.worktreeRoot,
-            path: resolvedPath,
+            ...(resolvedPath ? { path: resolvedPath } : {}),
             query,
             ...(externalID
               ? { conversation_key: { harness: "pi", external_id: externalID } }
@@ -61,7 +82,7 @@ export function registerSearchTool(
         return {
           content: [{ type: "text" as const, text: res.rendered }],
           details: {
-            path: res.path,
+            ...(res.path !== undefined ? { path: res.path } : {}),
             query: res.query,
             hit_count: res.hit_count,
           },
@@ -80,5 +101,5 @@ function toolErrorMessage(error: unknown): string {
   ) {
     return "Path is not inside a Git repository.";
   }
-  return "Madeleine could not search that path.";
+  return "Madeleine could not search that repository.";
 }

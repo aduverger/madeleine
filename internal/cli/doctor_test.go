@@ -30,7 +30,7 @@ func TestDoctorInsideAndOutsideGit(t *testing.T) {
 			"binary_version: ok - 0.2.0 (abc123)",
 			"data_directory: ok - accessible",
 			"application: ok - initialized",
-			"schema_version: ok - version 1",
+			"schema_version: ok - version 2",
 			"git_executable: ok - git version",
 			"repository: ok - resolved",
 		} {

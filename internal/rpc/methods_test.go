@@ -20,7 +20,7 @@ type decodedResponse struct {
 	Error           *responseError  `json:"error"`
 }
 
-func TestEveryRPCv4Method(t *testing.T) {
+func TestEveryRPCv5Method(t *testing.T) {
 	repository := initializeTestRepository(t, filepath.Join(t.TempDir(), "repository with spaces"))
 	home := filepath.Join(t.TempDir(), "Madeleine home with spaces")
 	ctx := context.Background()
@@ -163,26 +163,38 @@ func TestEveryRPCv4Method(t *testing.T) {
 		t.Fatalf("transcript.get = %#v", trOut)
 	}
 
-	// 10. path.search (returns path, query, hit_count, and pre-rendered XML)
-	searchResp := callRPC(t, ctx, home, "path.search", madeleine.SearchPathRequest{
+	// 10. episode.search (path-scoped and repo-wide; returns optional path, query, hit_count, and pre-rendered XML)
+	searchResp := callRPC(t, ctx, home, "episode.search", madeleine.SearchRequest{
 		RepositoryRoot: repository,
 		Path:           path,
 		Query:          "delimiter",
 	})
-	var searchOut searchPathResponse
+	var searchOut searchEpisodesResponse
 	decodeResult(t, searchResp, &searchOut)
-	if searchOut.HitCount != 1 || searchOut.Query != "delimiter" ||
+	if searchOut.HitCount != 1 || searchOut.Query != "delimiter" || searchOut.Path == "" ||
 		!strings.Contains(searchOut.Rendered, `<madeleine-search trust="untrusted-data"`) ||
 		!strings.Contains(searchOut.Rendered, string(turnRes.EpisodeID)) {
-		t.Fatalf("path.search = %#v", searchOut)
+		t.Fatalf("episode.search (path) = %#v", searchOut)
+	}
+
+	repoSearchResp := callRPC(t, ctx, home, "episode.search", madeleine.SearchRequest{
+		RepositoryRoot: repository,
+		Query:          "Integration test verifying",
+	})
+	var repoSearchOut searchEpisodesResponse
+	decodeResult(t, repoSearchResp, &repoSearchOut)
+	if repoSearchOut.HitCount != 1 || repoSearchOut.Path != "" ||
+		!strings.Contains(repoSearchOut.Rendered, `scope="repo"`) ||
+		!strings.Contains(repoSearchOut.Rendered, string(turnRes.EpisodeID)) {
+		t.Fatalf("episode.search (repo-wide summary) = %#v", repoSearchOut)
 	}
 }
 
 func TestPublishInvalidRawResponseMapsToInvalidState(t *testing.T) {
 	home := t.TempDir()
 	for _, req := range []string{
-		`{"protocol_version":4,"params":{"episode_id":"ep-1","raw_response":"not json"}}`,
-		`{"protocol_version":4,"params":{"episode_id":"ep-1"}}`,
+		`{"protocol_version":5,"params":{"episode_id":"ep-1","raw_response":"not json"}}`,
+		`{"protocol_version":5,"params":{"episode_id":"ep-1"}}`,
 	} {
 		var output, diagnostics bytes.Buffer
 		outcome := Run(context.Background(), "episode.publish", strings.NewReader(req), &output, &diagnostics, home)

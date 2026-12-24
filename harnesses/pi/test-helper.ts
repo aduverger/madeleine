@@ -61,8 +61,8 @@ const respond = () => {
       };
     }
     const envelope = action.error
-      ? { protocol_version: action.protocolVersion ?? 4, ok: false, error: action.error }
-      : { protocol_version: action.protocolVersion ?? 4, ok: true, result };
+      ? { protocol_version: action.protocolVersion ?? 5, ok: false, error: action.error }
+      : { protocol_version: action.protocolVersion ?? 5, ok: true, result };
     process.stdout.write(JSON.stringify(envelope) + "\\n");
   }
   process.exitCode = action.exitCode ?? (action.error ? 1 : 0);
