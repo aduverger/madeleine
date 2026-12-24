@@ -56,6 +56,12 @@ func run(
 		return runDoctor(ctx, args[1:], output, diagnostics, home, build)
 	case "status":
 		return runStatus(ctx, args[1:], output, diagnostics, home)
+	case "episode":
+		return runEpisode(ctx, args[1:], output, diagnostics, home)
+	case "transcript":
+		return runTranscript(ctx, args[1:], output, diagnostics, home)
+	case "search":
+		return runSearch(ctx, args[1:], output, diagnostics, home)
 	case "mcp":
 		return runMCP(ctx, args[1:], input, output, diagnostics, home, build)
 	case "hook":

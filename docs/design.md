@@ -261,7 +261,7 @@ Key indexes:
 
 ```text
 cmd/madeleine            executable entry point (-> cli)
-internal/cli             version, doctor, status, rpc, mcp, hook, reconcile, summarize
+internal/cli             version, doctor, status, episode, transcript, search, rpc, mcp, hook, reconcile-bg, summarize (-> madeleine, format, rpc, mcp, agy, gitcmd)
 internal/rpc             protocol v5 JSON-over-stdio dispatch (-> madeleine, format)
 internal/mcp             shared stateless stdio MCP server (-> madeleine, format)
 internal/harness/agy     AGY hook handlers, transcript parser, detached agy -p summarizer (-> madeleine, format, gitcmd)

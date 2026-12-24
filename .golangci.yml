@@ -114,6 +114,7 @@ linters:
           allow:
             - "$gostd"
             - "github.com/aduverger/madeleine/internal/madeleine"
+            - "github.com/aduverger/madeleine/internal/format"
             - "github.com/aduverger/madeleine/internal/rpc"
             - "github.com/aduverger/madeleine/internal/mcp"
             - "github.com/aduverger/madeleine/internal/harness/agy"

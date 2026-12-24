@@ -93,6 +93,9 @@ Shell commands:
 ```sh
 madeleine doctor
 madeleine status [--json]
+madeleine episode <episode-id>
+madeleine transcript <episode-id> [--query <q>] [--offset <n>]
+madeleine search <query> [--path <file>] [--repo <dir>]
 madeleine mcp
 ```
 
@@ -108,7 +111,7 @@ Tools (native in Pi; stdio MCP in `agy` via `madeleine mcp`):
 ```text
 madeleine_episode    { episode_id }
 madeleine_transcript { episode_id, query?, offset? }
-madeleine_search     { path, query }
+madeleine_search     { query, path?, repository_root? }
 ```
 
 ## Storage and configuration

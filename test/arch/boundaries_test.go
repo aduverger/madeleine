@@ -31,7 +31,7 @@ var allowedInternalImports = map[string][]string{
 	"internal/rpc":         {"internal/madeleine", "internal/format"},
 	"internal/mcp":         {"internal/madeleine", "internal/format"},
 	"internal/harness/agy": {"internal/madeleine", "internal/format", "internal/gitcmd"},
-	"internal/cli":         {"internal/madeleine", "internal/rpc", "internal/mcp", "internal/harness/agy", "internal/gitcmd"},
+	"internal/cli":         {"internal/madeleine", "internal/format", "internal/rpc", "internal/mcp", "internal/harness/agy", "internal/gitcmd"},
 }
 
 var (
