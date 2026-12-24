@@ -186,7 +186,7 @@ func (s *Service) eligibleEpisodes(
 		}
 	} else {
 		landedCandidates, err = s.database.LandedEpisodesForRepo(
-			ctx, repoID, callerConversationID, callerCompactionEpoch, limit,
+			ctx, repoID, callerConversationID, callerCompactionEpoch,
 		)
 		if err != nil {
 			return nil, err

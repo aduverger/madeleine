@@ -326,7 +326,7 @@ type DB struct {
     func (db *DB) FindRepositoryIDByAlias(ctx context.Context, kind, value string) (string, bool, error)
     func (db *DB) GetEpisode(ctx context.Context, episodeID string) (EpisodeRecord, bool, error)
     func (db *DB) LandedEpisodesForPath(ctx context.Context, repositoryID, path string, excludeConversationID string, excludeCompactionEpoch int, limit int) ([]PathEpisodeCandidate, error)
-    func (db *DB) LandedEpisodesForRepo(ctx context.Context, repositoryID string, excludeConversationID string, excludeCompactionEpoch int, limit int) ([]PathEpisodeCandidate, error)
+    func (db *DB) LandedEpisodesForRepo(ctx context.Context, repositoryID string, excludeConversationID string, excludeCompactionEpoch int) ([]PathEpisodeCandidate, error)
     func (db *DB) ListConversationBoundaries(ctx context.Context, harness, externalID string) ([]string, error)
     func (db *DB) ListPendingEpisodes(ctx context.Context, limit int) ([]PendingEpisodeRecord, error)
     func (db *DB) ListUnlandedCommitsBatch(ctx context.Context, repositoryID string, limit int) ([]EpisodeCommitRecord, error)

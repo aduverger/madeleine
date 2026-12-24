@@ -29,9 +29,8 @@ func (db *DB) LandedEpisodesForRepo(
 	repositoryID string,
 	excludeConversationID string,
 	excludeCompactionEpoch int,
-	limit int,
 ) ([]PathEpisodeCandidate, error) {
-	return db.queryRepoEpisodes(ctx, repositoryID, excludeConversationID, excludeCompactionEpoch, true, limit)
+	return db.queryRepoEpisodes(ctx, repositoryID, excludeConversationID, excludeCompactionEpoch, true)
 }
 
 func (db *DB) UnlandedCandidatesForRepo(
@@ -40,7 +39,7 @@ func (db *DB) UnlandedCandidatesForRepo(
 	excludeConversationID string,
 	excludeCompactionEpoch int,
 ) ([]PathEpisodeCandidate, error) {
-	return db.queryRepoEpisodes(ctx, repositoryID, excludeConversationID, excludeCompactionEpoch, false, 0)
+	return db.queryRepoEpisodes(ctx, repositoryID, excludeConversationID, excludeCompactionEpoch, false)
 }
 
 func (db *DB) queryPathEpisodes(
@@ -83,7 +82,6 @@ func (db *DB) queryRepoEpisodes(
 	excludeConversationID string,
 	excludeCompactionEpoch int,
 	landed bool,
-	limit int,
 ) ([]PathEpisodeCandidate, error) {
 	landedFlag := 0
 	if landed {
@@ -107,10 +105,6 @@ func (db *DB) queryRepoEpisodes(
 		JOIN episodes e ON e.id = f.episode_id
 		JOIN conversations c ON c.id = e.conversation_id` + whereClause + `
 		ORDER BY e.ended_at DESC, e.id DESC`
-	if limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, limit)
-	}
 	return queryPathCandidates(ctx, db.db, landed, query, args...)
 }
 
