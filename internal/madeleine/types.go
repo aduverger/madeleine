@@ -198,8 +198,9 @@ type EpisodeSummary struct {
 }
 
 type FileContext struct {
-	Path     string           `json:"path"`
-	Episodes []EpisodeSummary `json:"episodes"`
+	Path        string           `json:"path"`
+	Episodes    []EpisodeSummary `json:"episodes"`
+	HiddenCount int              `json:"hidden_count,omitempty"`
 }
 
 type TranscriptView struct {

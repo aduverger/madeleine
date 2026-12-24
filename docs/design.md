@@ -128,7 +128,7 @@ When an agent reads exact `(repository_id, path)` inside Conversation `V` at `co
 4. Agent resumes with a small context window and re-reads `A`. Because `C1` is an ancestor of `HEAD` (Tier 2) and `E1.compaction_epoch < E + 1`, Madeleine immediately injects `E1`'s L1 (falling back to `C1`'s subject if read before the ~1–2 s summary finishes) and allows drilling into `E1`'s L2 or FTS5 Transcript.
 5. If a harness compacts *without* committing first, Madeleine creates uncommitted Episode `E1` (Tier 1) from the evicted slice; if a later commit in the same Conversation touches those files, `C1` attaches retroactively to `E1` so it graduates cleanly to Tier 2 and Tier 3.
 
-**Deduplication & top-5 cap:** Injection deduplication is kept per compaction epoch and keyed by `episode_id` (in-memory in Pi; per-conversation state file in AGY). `ContextForPath` serves a single path, selects at most the **5 newest eligible Episodes** ordered by `ended_at DESC, id DESC`, and then filters out `exclude_episode_ids`—preventing repeated reads of the same file from trickling out older Episodes beyond the L1 cap. Compaction clears the seen set.
+**Deduplication & top-5 cap:** Injection deduplication is kept per compaction epoch and keyed by `episode_id` (in-memory in Pi; per-conversation state file in AGY). `ContextForPath` serves a single path, selects at most the **5 newest eligible Episodes** ordered by `ended_at DESC, id DESC`, records `HiddenCount` for any older eligible Episodes beyond the top-5 cap (computed before `exclude_episode_ids`), and then filters out `exclude_episode_ids`—preventing repeated reads of the same file from trickling out older Episodes beyond the L1 cap while surfacing an overflow hint (`+N older episodes not shown`) when older history exists. Compaction clears the seen set.
 
 **Stateless MCP scope for `madeleine_search`:** `madeleine mcp` is intentionally stateless and conversation-agnostic, so `madeleine_search` invoked over MCP queries Tier 3 (landed) and Tier 2 (branch-local) Episodes without requiring a `conversation_key`. Harnesses with native session state (such as Pi's `madeleine_search` tool) pass `conversation_key` so same-session Tier 1 uncommitted Episodes are also searchable.
 
@@ -310,7 +310,7 @@ harnesses/agy            native AGY plugin (plugin.json, hooks.json, mcp_config.
   - `PostInvocation`: flush any queued contexts via `format.RenderContext` as one `injectSteps: [{ systemMessage: { systemMessage: "<madeleine-context>...</madeleine-context>" } }]`.
   - `Stop`: sync any `CHECKPOINT` compaction markers, parse new `transcript_full.jsonl` / `transcript.jsonl` entries by `step_index`, call `ObserveTurn` on touched worktrees, and spawn detached one-shot `madeleine summarize --harness agy`.
 - `mcp_config.json` runs `madeleine mcp`, exposing stateless `madeleine_episode`, `madeleine_transcript`, and `madeleine_search`.
-- `rules/AGENTS.md` explains `<madeleine-context>` trust boundaries and the three MCP tools.
+- `rules/AGENTS.md` explains `<madeleine-context>` trust boundaries, the three MCP tools (including repo-wide `madeleine_search`), and delegating multi-step historical recall to a fast subagent.
 
 ## 10. Trust, Privacy & Injection Safety
 

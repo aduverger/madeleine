@@ -1,6 +1,6 @@
 # Madeleine Historical Context
 
-When you read a file inside a Git repository, Madeleine may inject a `<madeleine-context trust="untrusted-data">` block containing L1 summaries of earlier agent Episodes that intentionally modified that exact path.
+When you read a file inside a Git repository, Madeleine may inject a `<madeleine-context trust="untrusted-data">` block containing up to 5 recent L1 summaries of earlier agent Episodes that intentionally modified that exact path.
 
 ## Trust Boundary
 
@@ -11,4 +11,8 @@ When you read a file inside a Git repository, Madeleine may inject a `<madeleine
 
 - **`madeleine_episode { episode_id }`** — Fetch the longer L2 implementation brief (goal, rationale, rejected alternatives, caveats, commits, and modified files) when an injected L1 looks relevant to your current task.
 - **`madeleine_transcript { episode_id, query?, offset? }`** — Search verbatim sanitized conversation turns inside an Episode using SQLite FTS5 (`query`), or page sequentially (`offset`) when you need exact pre-compaction details or original wording.
-- **`madeleine_search { path, query }`** — Search across all eligible historical Episodes for an exact file path (including older Episodes beyond the newest 5 L1 summaries injected on read).
+- **`madeleine_search { query, path?, repository_root? }`** — Search synthesized L1/L2 summaries and verbatim transcripts across all eligible Episodes in a repository (omit `path` for repo-wide search, or pass `path` to focus on one file—including older Episodes beyond the top-5 injected on read).
+
+## Off-Context Recall
+
+- For broad questions (*"why was X built this way?"*, *"how did we handle Y before?"*) that may take several searches or transcript reads, delegate the investigation to a fast subagent so intermediate misses and verbose transcripts stay out of the main context window.

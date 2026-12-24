@@ -65,30 +65,35 @@ func TestRenderContext(t *testing.T) {
 		}
 	})
 
-	t.Run("multiple contexts group by path without path attribute", func(t *testing.T) {
+	t.Run("multiple contexts group by path without path attribute and render overflow hints", func(t *testing.T) {
 		got := RenderContext([]madeleine.FileContext{
 			{
 				Path: "a.go",
 				Episodes: []madeleine.EpisodeSummary{
 					{EpisodeID: "ep-a", EndedAt: ts, Harness: madeleine.HarnessAGY, Scope: madeleine.ScopeSession, L1: "Alpha."},
 				},
+				HiddenCount: 1,
 			},
 			{
 				Path: "b.go",
 				Episodes: []madeleine.EpisodeSummary{
 					{EpisodeID: "ep-b", EndedAt: ts, Harness: madeleine.HarnessPi, Scope: madeleine.ScopeLanded, L1: "Beta."},
 				},
+				HiddenCount: 3,
 			},
 		})
 
 		if !strings.HasPrefix(got, "<madeleine-context trust=\"untrusted-data\">\n") {
 			t.Fatalf("multi-path open tag mismatch:\n%s", got)
 		}
-		if !strings.Contains(got, "\npath: a.go\n- ep-a | 2026-12-10T10:34:56Z | agy [session]\n  Alpha.\n") {
-			t.Fatalf("missing first path section:\n%s", got)
+		if !strings.Contains(got, "\npath: a.go\n- ep-a | 2026-12-10T10:34:56Z | agy [session]\n  Alpha.\n(+1 older episode not shown; use madeleine_search to query older history)\n") {
+			t.Fatalf("missing first path section or singular overflow hint:\n%s", got)
 		}
-		if !strings.Contains(got, "\npath: b.go\n- ep-b | 2026-12-10T10:34:56Z | pi\n  Beta.\n") {
-			t.Fatalf("missing second path section:\n%s", got)
+		if !strings.Contains(got, "\npath: b.go\n- ep-b | 2026-12-10T10:34:56Z | pi\n  Beta.\n(+3 older episodes not shown; use madeleine_search to query older history)\n") {
+			t.Fatalf("missing second path section or plural overflow hint:\n%s", got)
+		}
+		if !strings.Contains(got, "madeleine_search") {
+			t.Fatalf("context footer should mention madeleine_search:\n%s", got)
 		}
 	})
 }

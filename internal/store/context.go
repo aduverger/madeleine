@@ -15,6 +15,30 @@ func (db *DB) LandedEpisodesForPath(
 	return db.queryPathEpisodes(ctx, repositoryID, path, excludeConversationID, excludeCompactionEpoch, true, limit)
 }
 
+func (db *DB) CountLandedEpisodesForPath(
+	ctx context.Context,
+	repositoryID, path string,
+	excludeConversationID string,
+	excludeCompactionEpoch int,
+) (int, error) {
+	args := []any{repositoryID, path}
+	antiEchoClause := ""
+	if excludeConversationID != "" {
+		antiEchoClause = " AND NOT (e.conversation_id = ? AND e.compaction_epoch = ?)"
+		args = append(args, excludeConversationID, excludeCompactionEpoch)
+	}
+	query := `
+		SELECT COUNT(*)
+		FROM episode_files f
+		JOIN episodes e ON e.id = f.episode_id
+		WHERE f.repository_id = ? AND f.landed = 1 AND f.path = ?` + antiEchoClause
+	var count int
+	if err := db.db.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
+		return 0, wrapSQLiteError(err)
+	}
+	return count, nil
+}
+
 func (db *DB) UnlandedCandidatesForPath(
 	ctx context.Context,
 	repositoryID, path string,

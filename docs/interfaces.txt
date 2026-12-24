@@ -159,8 +159,9 @@ type EpisodeSummary struct {
 	L1            string          `json:"l1"`
 }
 type FileContext struct {
-	Path     string           `json:"path"`
-	Episodes []EpisodeSummary `json:"episodes"`
+	Path        string           `json:"path"`
+	Episodes    []EpisodeSummary `json:"episodes"`
+	HiddenCount int              `json:"hidden_count,omitempty"`
 }
 type Harness string
 type ObserveTurnRequest struct {
@@ -322,6 +323,7 @@ type DB struct {
 }
     func (db *DB) Close() error
     func (db *DB) CommitsForEpisodesInRepo(ctx context.Context, repositoryID string, episodeIDs []string) (map[string][]EpisodeCommitRecord, error)
+    func (db *DB) CountLandedEpisodesForPath(ctx context.Context, repositoryID, path string, excludeConversationID string, excludeCompactionEpoch int) (int, error)
     func (db *DB) FindConversation(ctx context.Context, harness, externalID string) (ConversationRecord, bool, error)
     func (db *DB) FindRepositoryIDByAlias(ctx context.Context, kind, value string) (string, bool, error)
     func (db *DB) GetEpisode(ctx context.Context, episodeID string) (EpisodeRecord, bool, error)
