@@ -1,6 +1,55 @@
 import { registerMadeleine, type MadeleineClient } from "./index.ts";
 import { healthyDoctorResult } from "./test-helper.ts";
 
+function createStubClient(overrides: Partial<MadeleineClient> = {}): MadeleineClient {
+  return {
+    async doctor() {
+      return healthyDoctorResult().checks;
+    },
+    async status() {
+      return {
+        repositories: 0,
+        conversations: 0,
+        published_episodes: 0,
+        pending_episodes: 0,
+        landed_commits: 0,
+        unlanded_commits: 0,
+      };
+    },
+    async reconcileRepository() {
+      return { checked: 0, landed: 0 };
+    },
+    async observeTurn() {
+      return { created: false };
+    },
+    async recordCheckpoint() {
+      return { created: false };
+    },
+    async listConversationBoundaries() {
+      return [];
+    },
+    async listPendingEpisodes() {
+      return [];
+    },
+    async publishEpisodeSummary() {
+      throw new Error("unused");
+    },
+    async contextForPath() {
+      return { episode_ids: [], rendered: "" };
+    },
+    async getEpisode() {
+      throw new Error("unused");
+    },
+    async getTranscript() {
+      throw new Error("unused");
+    },
+    async searchEpisodes() {
+      throw new Error("unused");
+    },
+    ...overrides,
+  };
+}
+
 describe("registerMadeleine (v0.2)", () => {
   it("stays enabled in non-Git workspace roots and registers v0.2 tools and commands", async () => {
     const events: string[] = [];
@@ -19,53 +68,13 @@ describe("registerMadeleine (v0.2)", () => {
       registerCommand: (name: string) => commands.push(name),
     } as any;
 
-    const client: MadeleineClient = {
+    const client = createStubClient({
       async doctor() {
         return healthyDoctorResult().checks.map((c) =>
           c.name === "repository" ? { ...c, ok: false, detail: "not a Git repository" } : c,
         );
       },
-      async status() {
-        return {
-          repositories: 0,
-          conversations: 0,
-          published_episodes: 0,
-          pending_episodes: 0,
-          landed_commits: 0,
-          unlanded_commits: 0,
-        };
-      },
-      async reconcileRepository() {
-        return { checked: 0, landed: 0 };
-      },
-      async observeTurn() {
-        return { created: false };
-      },
-      async recordCheckpoint() {
-        return { created: false };
-      },
-      async listConversationBoundaries() {
-        return [];
-      },
-      async listPendingEpisodes() {
-        return [];
-      },
-      async publishEpisodeSummary() {
-        throw new Error("unused");
-      },
-      async contextForPath() {
-        return { episode_ids: [], rendered: "" };
-      },
-      async getEpisode() {
-        throw new Error("unused");
-      },
-      async getTranscript() {
-        throw new Error("unused");
-      },
-      async searchEpisodes() {
-        throw new Error("unused");
-      },
-    };
+    });
 
     registerMadeleine(pi, client);
 
@@ -112,53 +121,16 @@ describe("registerMadeleine (v0.2)", () => {
     } as any;
 
     let doctorCalls = 0;
-    const client: MadeleineClient = {
+    const client = createStubClient({
       async doctor() {
         doctorCalls++;
         if (doctorCalls === 1) throw new Error("transient doctor failure");
         return healthyDoctorResult().checks;
       },
-      async status() {
-        return {
-          repositories: 0,
-          conversations: 0,
-          published_episodes: 0,
-          pending_episodes: 0,
-          landed_commits: 0,
-          unlanded_commits: 0,
-        };
-      },
-      async reconcileRepository() {
-        return { checked: 0, landed: 0 };
-      },
-      async observeTurn() {
-        return { created: false };
-      },
-      async recordCheckpoint() {
-        return { created: false };
-      },
-      async listConversationBoundaries() {
-        return [];
-      },
-      async listPendingEpisodes() {
-        return [];
-      },
-      async publishEpisodeSummary() {
-        throw new Error("unused");
-      },
-      async contextForPath() {
-        return { episode_ids: [], rendered: "" };
-      },
       async getEpisode(episodeID: string) {
         return { episode_id: episodeID, summary_status: "published", rendered: "<madeleine-episode/>" };
       },
-      async getTranscript() {
-        throw new Error("unused");
-      },
-      async searchEpisodes() {
-        throw new Error("unused");
-      },
-    };
+    });
 
     registerMadeleine(pi, client);
     const ctx = {
