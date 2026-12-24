@@ -35,25 +35,15 @@ func runEpisode(
 	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
 		return invalidInvocation(diagnostics, "episode requires <episode-id>")
 	}
+	episodeID := madeleine.EpisodeID(strings.TrimSpace(positionals[0]))
 
-	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
-	if err != nil {
-		fmt.Fprintf(diagnostics, "open Madeleine service: %v\n", err)
-		return exitOperationFailure
-	}
-
-	episode, queryErr := service.GetEpisode(ctx, madeleine.EpisodeID(strings.TrimSpace(positionals[0])))
-	closeErr := service.Close()
-	if queryErr != nil {
-		fmt.Fprintf(diagnostics, "get episode: %v\n", queryErr)
-		return exitOperationFailure
-	}
-	if closeErr != nil {
-		fmt.Fprintf(diagnostics, "close Madeleine service: %v\n", closeErr)
-		return exitOperationFailure
-	}
-
-	return writeRendered(output, diagnostics, format.RenderEpisode(episode))
+	return runQuery(ctx, home, output, diagnostics, "get episode", func(service *madeleine.Service) (string, error) {
+		episode, err := service.GetEpisode(ctx, episodeID)
+		if err != nil {
+			return "", err
+		}
+		return format.RenderEpisode(episode), nil
+	})
 }
 
 func runTranscript(
@@ -83,29 +73,19 @@ func runTranscript(
 		return invalidInvocation(diagnostics, "offset must be non-negative")
 	}
 
-	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
-	if err != nil {
-		fmt.Fprintf(diagnostics, "open Madeleine service: %v\n", err)
-		return exitOperationFailure
-	}
-
-	view, queryErr := service.GetTranscript(ctx, madeleine.TranscriptRequest{
+	req := madeleine.TranscriptRequest{
 		EpisodeID: madeleine.EpisodeID(strings.TrimSpace(positionals[0])),
 		Query:     *query,
 		Offset:    *offset,
+	}
+	return runQuery(ctx, home, output, diagnostics, "get transcript", func(service *madeleine.Service) (string, error) {
+		view, err := service.GetTranscript(ctx, req)
+		if err != nil {
+			return "", err
+		}
+		rendered, _ := format.RenderTranscript(view)
+		return rendered, nil
 	})
-	closeErr := service.Close()
-	if queryErr != nil {
-		fmt.Fprintf(diagnostics, "get transcript: %v\n", queryErr)
-		return exitOperationFailure
-	}
-	if closeErr != nil {
-		fmt.Fprintf(diagnostics, "close Madeleine service: %v\n", closeErr)
-		return exitOperationFailure
-	}
-
-	rendered, _ := format.RenderTranscript(view)
-	return writeRendered(output, diagnostics, rendered)
 }
 
 func runSearch(
@@ -152,31 +132,42 @@ func runSearch(
 		repoRoot = wd
 	}
 
+	req := madeleine.SearchRequest{
+		RepositoryRoot: repoRoot,
+		Path:           targetPath,
+		Query:          positionals[0],
+	}
+	return runQuery(ctx, home, output, diagnostics, "search episodes", func(service *madeleine.Service) (string, error) {
+		result, err := service.SearchEpisodes(ctx, req)
+		if err != nil {
+			return "", err
+		}
+		return format.RenderSearch(result), nil
+	})
+}
+
+func runQuery(
+	ctx context.Context,
+	home string,
+	output, diagnostics io.Writer,
+	action string,
+	execute func(*madeleine.Service) (string, error),
+) int {
 	service, err := madeleine.Open(ctx, madeleine.Options{Home: home})
 	if err != nil {
 		fmt.Fprintf(diagnostics, "open Madeleine service: %v\n", err)
 		return exitOperationFailure
 	}
-
-	result, queryErr := service.SearchEpisodes(ctx, madeleine.SearchRequest{
-		RepositoryRoot: repoRoot,
-		Path:           targetPath,
-		Query:          positionals[0],
-	})
+	rendered, queryErr := execute(service)
 	closeErr := service.Close()
 	if queryErr != nil {
-		fmt.Fprintf(diagnostics, "search episodes: %v\n", queryErr)
+		fmt.Fprintf(diagnostics, "%s: %v\n", action, queryErr)
 		return exitOperationFailure
 	}
 	if closeErr != nil {
 		fmt.Fprintf(diagnostics, "close Madeleine service: %v\n", closeErr)
 		return exitOperationFailure
 	}
-
-	return writeRendered(output, diagnostics, format.RenderSearch(result))
-}
-
-func writeRendered(output, diagnostics io.Writer, rendered string) int {
 	if _, err := fmt.Fprintln(output, rendered); err != nil {
 		fmt.Fprintf(diagnostics, "write output: %v\n", err)
 		return exitOperationFailure
