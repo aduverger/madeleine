@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	defaultSummaryModel   = "gemini-4-hydrogen-low"
+	defaultSummaryModel   = "gemini-helium-low"
 	defaultSummaryTimeout = 30 * time.Second
 	cleanupTimeout        = 5 * time.Second
 	maxSummaryStdoutBytes = 2 * 1024 * 1024

@@ -7,12 +7,13 @@ export const summaryTimeoutMs = 30_000;
 export const summaryMaxTokens = 1_200;
 
 const providerModelPreferences: Record<string, string[]> = {
-  anthropic: ["claude-sonnet-4", "claude-haiku-4", "claude-3-5-haiku", "sonnet", "haiku"],
-  openai: ["terra", "gpt-5-mini", "gpt-4.1-mini", "gpt-4o-mini", "luna", "mini"],
-  "openai-codex": ["terra", "gpt-5-mini", "gpt-4.1-mini", "gpt-4o-mini", "luna", "mini"],
-  "azure-openai-responses": ["terra", "gpt-5-mini", "gpt-4.1-mini", "gpt-4o-mini", "luna", "mini"],
-  google: ["hydrogen", "gemini-2.5-flash", "gemini-2.0-flash", "flash"],
-  "google-vertex": ["hydrogen", "gemini-2.5-flash", "gemini-2.0-flash", "flash"],
+  anthropic: ["claude-sonnet-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4", "sonnet", "haiku"],
+  openai: ["gpt-6.1-terra", "terra", "gpt-5-mini", "gpt-4.1-mini", "gpt-4o-mini", "luna", "mini"],
+  "openai-codex": ["gpt-6.1-terra", "terra", "gpt-5-mini", "gpt-4.1-mini", "gpt-4o-mini", "luna", "mini"],
+  "azure-openai-responses": ["gpt-6.1-terra", "terra", "gpt-5-mini", "gpt-4.1-mini", "gpt-4o-mini", "luna", "mini"],
+  google: ["helium", "hydrogen", "gemini-2.5-flash", "gemini-2.0-flash", "flash"],
+  "google-vertex": ["helium", "hydrogen", "gemini-2.5-flash", "gemini-2.0-flash", "flash"],
+  "google-ai-ultra": ["helium", "hydrogen", "gemini-2.5-flash", "gemini-2.0-flash", "flash"],
 };
 
 export interface SummaryClient {

@@ -122,7 +122,7 @@ madeleine_search     { query, path?, repository_root? }
   `~/Library/Application Support/madeleine` on macOS;
   `$XDG_DATA_HOME/madeleine` or `~/.local/share/madeleine` on Linux).
 - `MADELEINE_SUMMARY_MODEL` overrides the fast/mid summary model across both Pi
-  and `agy` (AGY default: `gemini-4-hydrogen-low`).
+  and `agy` (AGY default: `gemini-helium-low`).
 - `MADELEINE_BIN` overrides Go binary discovery for Pi.
 
 SQLite runs in WAL mode with foreign keys enabled, a 5-second busy timeout, and

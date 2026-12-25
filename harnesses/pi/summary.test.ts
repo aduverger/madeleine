@@ -11,25 +11,44 @@ function fakeModel(provider: string, id: string, contextWindow = 128_000) {
 
 describe("summary model selection and queue", () => {
   it("honors MADELEINE_SUMMARY_MODEL, then provider fast/mid preference, then active model", () => {
-    const opus = fakeModel("anthropic", "claude-opus-4");
-    const sonnet = fakeModel("anthropic", "claude-sonnet-4");
-    const haiku = fakeModel("anthropic", "claude-haiku-4");
+    const opus = fakeModel("anthropic", "claude-opus-5-5");
+    const sonnet4 = fakeModel("anthropic", "claude-sonnet-4-6");
+    const sonnet5 = fakeModel("anthropic", "claude-sonnet-5");
+    const sonnet55 = fakeModel("anthropic", "claude-sonnet-5-5");
+    const sonnet6 = fakeModel("anthropic", "claude-sonnet-6");
+    const haiku = fakeModel("anthropic", "claude-haiku-5-5");
+    const terra56 = fakeModel("openai", "gpt-5.6-terra");
+    const terra61 = fakeModel("openai", "gpt-6.1-terra");
+    const astra = fakeModel("openai", "gpt-6.3-astra");
     const flash = fakeModel("google", "gemini-2.5-flash");
+    const hydrogen = fakeModel("google", "gemini-4-hydrogen");
+    const helium = fakeModel("google", "gemini-helium");
 
-    const ctx = {
-      model: opus,
-      modelRegistry: {
-        getAvailable: () => [opus, haiku, sonnet, flash],
-        hasConfiguredAuth: () => true,
-      },
-    } as any;
+    const makeCtx = (active: any, available: any[]) =>
+      ({
+        model: active,
+        modelRegistry: {
+          getAvailable: () => available,
+          hasConfiguredAuth: () => true,
+        },
+      }) as any;
 
-    expect(selectSummaryModel(ctx, {})?.id).toBe("claude-sonnet-4");
-    expect(selectSummaryModel(ctx, { MADELEINE_SUMMARY_MODEL: "google/gemini-2.5-flash" })?.id).toBe(
+    const anthropicCtx = makeCtx(opus, [opus, haiku, sonnet4, sonnet5, sonnet55, flash]);
+    expect(selectSummaryModel(anthropicCtx, {})?.id).toBe("claude-sonnet-5-5");
+    expect(
+      selectSummaryModel(makeCtx(opus, [opus, sonnet4, sonnet55, sonnet6]), {})?.id,
+    ).toBe("claude-sonnet-6");
+    expect(
+      selectSummaryModel(makeCtx(astra, [astra, terra56, terra61]), {})?.id,
+    ).toBe("gpt-6.1-terra");
+    expect(
+      selectSummaryModel(makeCtx(hydrogen, [flash, hydrogen, helium]), {})?.id,
+    ).toBe("gemini-helium");
+    expect(selectSummaryModel(anthropicCtx, { MADELEINE_SUMMARY_MODEL: "google/gemini-2.5-flash" })?.id).toBe(
       "gemini-2.5-flash",
     );
-    expect(selectSummaryModel(ctx, { MADELEINE_SUMMARY_MODEL: "claude-haiku-4" })?.id).toBe(
-      "claude-haiku-4",
+    expect(selectSummaryModel(anthropicCtx, { MADELEINE_SUMMARY_MODEL: "claude-haiku-5-5" })?.id).toBe(
+      "claude-haiku-5-5",
     );
   });
 
