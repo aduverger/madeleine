@@ -8,7 +8,7 @@ import (
 
 type EpisodeSearchHitRecord struct {
 	EpisodeID      string
-	MatchedSummary bool
+	SummarySnippet string
 	Entries        []EpisodeEntryRecord
 }
 
@@ -88,7 +88,7 @@ func (db *DB) SearchEpisodeEntriesFTS(
 type episodeFTSMatch struct {
 	episodeID      string
 	bestRank       float64
-	matchedSummary bool
+	summarySnippet string
 	positions      map[int]bool
 }
 
@@ -146,10 +146,10 @@ func (db *DB) SearchEligibleEpisodesFTS(
 				return nil, err
 			}
 		}
-		if m.matchedSummary || len(entries) > 0 {
+		if m.summarySnippet != "" || len(entries) > 0 {
 			hits = append(hits, EpisodeSearchHitRecord{
 				EpisodeID:      m.episodeID,
-				MatchedSummary: m.matchedSummary,
+				SummarySnippet: m.summarySnippet,
 				Entries:        entries,
 			})
 		}
@@ -165,7 +165,8 @@ func (db *DB) searchSummariesFTS(
 ) error {
 	//nolint:gosec // placeholders are static question marks
 	query := `
-		SELECT e.id, bm25(episodes_fts) AS rank
+		SELECT e.id, bm25(episodes_fts) AS rank,
+		       snippet(episodes_fts, -1, '', '', '...', 24)
 		FROM episodes_fts
 		JOIN episodes e ON e.rowid = episodes_fts.rowid
 		WHERE episodes_fts MATCH ?
@@ -182,11 +183,12 @@ func (db *DB) searchSummariesFTS(
 		var (
 			episodeID string
 			rank      float64
+			snippet   string
 		)
-		if err := rows.Scan(&episodeID, &rank); err != nil {
+		if err := rows.Scan(&episodeID, &rank, &snippet); err != nil {
 			return wrapSQLiteError(err)
 		}
-		recordEpisodeFTSMatch(matchesByID, episodeID, rank).matchedSummary = true
+		recordEpisodeFTSMatch(matchesByID, episodeID, rank).summarySnippet = strings.Join(strings.Fields(snippet), " ")
 	}
 	return wrapSQLiteError(rows.Err())
 }

@@ -177,21 +177,27 @@ func RenderSearch(result madeleine.SearchResult) string {
 		body.WriteString("\n(no matching eligible episodes)\n")
 	} else {
 		for _, hit := range result.Hits {
+			l1Label := "l1"
+			showSummarySnippet := false
+			if hit.SummarySnippet != "" {
+				if summarySnippetWithinL1(hit.L1, hit.SummarySnippet) {
+					l1Label = "l1 [match]"
+				} else {
+					showSummarySnippet = true
+				}
+			}
 			fmt.Fprintf(
 				&body,
-				"\nepisode %s (%s, %s, %s):\nl1: %s\n",
+				"\nepisode %s (%s, %s, %s):\n%s: %s\n",
 				hit.EpisodeID,
 				formatTimestamp(hit.EndedAt),
 				hit.Harness,
 				hit.Scope,
+				l1Label,
 				hit.L1,
 			)
-			if hit.MatchedSummary {
-				if len(hit.Entries) == 0 {
-					body.WriteString("(matched in summary; use madeleine_episode for full L2 brief)\n")
-				} else {
-					body.WriteString("(matched in summary and transcript)\n")
-				}
+			if showSummarySnippet {
+				fmt.Fprintf(&body, "summary [match]: %s\n", hit.SummarySnippet)
 			}
 			for _, entry := range hit.Entries {
 				body.WriteString(formatTranscriptEntry(entry))
@@ -387,6 +393,14 @@ func escapeXMLAttr(s string) string {
 
 func formatTimestamp(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
+}
+
+func summarySnippetWithinL1(l1, snippet string) bool {
+	if l1 == "" || snippet == "" {
+		return false
+	}
+	trimmed := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(snippet, "..."), "..."))
+	return trimmed != "" && strings.Contains(strings.Join(strings.Fields(l1), " "), trimmed)
 }
 
 func shortSHA(sha string) string {

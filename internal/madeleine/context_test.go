@@ -413,7 +413,7 @@ func TestSearchEpisodesRepoWideMatchesSummariesAndRespectsBranchVisibility(t *te
 		t.Fatal(err)
 	}
 	if len(onMain.Hits) != 1 || onMain.Hits[0].EpisodeID != epLanded.Episode.ID ||
-		!onMain.Hits[0].MatchedSummary || len(onMain.Hits[0].Entries) != 0 {
+		onMain.Hits[0].SummarySnippet == "" || len(onMain.Hits[0].Entries) != 0 {
 		t.Fatalf("repo-wide on main = %#v, want only landed summary hit %s (not abandoned %s)",
 			onMain.Hits, epLanded.Episode.ID, epAbandoned.Episode.ID)
 	}

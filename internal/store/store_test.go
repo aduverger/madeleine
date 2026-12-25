@@ -231,11 +231,11 @@ func TestEpisodesFTSMigrationBackfillTriggersAndMergedSearch(t *testing.T) {
 	for _, h := range hits {
 		hitsByID[h.EpisodeID] = h
 	}
-	if !hitsByID["ep-pub"].MatchedSummary || len(hitsByID["ep-pub"].Entries) != 0 {
-		t.Fatalf("ep-pub hit = %#v, want MatchedSummary=true and 0 entries", hitsByID["ep-pub"])
+	if !strings.Contains(hitsByID["ep-pub"].SummarySnippet, "cascading-meltdown-risk") || len(hitsByID["ep-pub"].Entries) != 0 {
+		t.Fatalf("ep-pub hit = %#v, want SummarySnippet containing match and 0 entries", hitsByID["ep-pub"])
 	}
-	if hitsByID["ep-pend"].MatchedSummary || len(hitsByID["ep-pend"].Entries) != 1 {
-		t.Fatalf("ep-pend hit = %#v, want MatchedSummary=false and 1 entry", hitsByID["ep-pend"])
+	if hitsByID["ep-pend"].SummarySnippet != "" || len(hitsByID["ep-pend"].Entries) != 1 {
+		t.Fatalf("ep-pend hit = %#v, want empty SummarySnippet and 1 entry", hitsByID["ep-pend"])
 	}
 
 	// Publishing ep-pend updates episodes_fts via trigger so it now matches both summary and transcript.
@@ -252,8 +252,8 @@ func TestEpisodesFTSMigrationBackfillTriggersAndMergedSearch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("combined search: %v", err)
 	}
-	if len(combinedHits) != 1 || !combinedHits[0].MatchedSummary || len(combinedHits[0].Entries) != 1 {
-		t.Fatalf("combinedHits = %#v, want MatchedSummary=true and 1 entry", combinedHits)
+	if len(combinedHits) != 1 || !strings.Contains(combinedHits[0].SummarySnippet, "cascading-meltdown-risk") || len(combinedHits[0].Entries) != 1 {
+		t.Fatalf("combinedHits = %#v, want SummarySnippet containing match and 1 entry", combinedHits)
 	}
 
 	// Deleting an episode cleans episodes_fts and passes FTS5 integrity-check.

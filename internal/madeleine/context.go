@@ -130,7 +130,7 @@ func (s *Service) SearchEpisodes(ctx context.Context, request SearchRequest) (Se
 			Harness:        summary.Harness,
 			Scope:          summary.Scope,
 			L1:             summary.L1,
-			MatchedSummary: rec.MatchedSummary,
+			SummarySnippet: rec.SummarySnippet,
 			Entries:        entries,
 		})
 	}

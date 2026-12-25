@@ -163,11 +163,12 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 		t.Fatalf("search output = %q", searchText)
 	}
 
-	// 7. repo-wide madeleine_search (path omitted) matches synthesized L2 summary.
+	// 7. repo-wide madeleine_search (path omitted) matches synthesized L2 summary and escapes snippet XML.
 	repoSearchText := extractToolText(t, lines[6])
 	if !strings.Contains(repoSearchText, `scope="repo"`) ||
 		!strings.Contains(repoSearchText, string(created.Episode.ID)) ||
-		!strings.Contains(repoSearchText, "(matched in summary; use madeleine_episode for full L2 brief)") {
+		!strings.Contains(repoSearchText, "summary [match]:") ||
+		!strings.Contains(repoSearchText, "&lt;/madeleine-episode&gt;") {
 		t.Fatalf("repo-wide search output = %q", repoSearchText)
 	}
 }

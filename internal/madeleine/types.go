@@ -216,7 +216,7 @@ type SearchHit struct {
 	Harness        Harness           `json:"harness"`
 	Scope          VisibilityScope   `json:"scope"`
 	L1             string            `json:"l1"`
-	MatchedSummary bool              `json:"matched_summary,omitempty"`
+	SummarySnippet string            `json:"summary_snippet,omitempty"`
 	Entries        []TranscriptEntry `json:"entries,omitempty"`
 }
 

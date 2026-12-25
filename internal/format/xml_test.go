@@ -354,20 +354,20 @@ func TestRenderSearch(t *testing.T) {
 			Query:           "circuit breaker",
 			Hits: []madeleine.SearchHit{
 				{
-					EpisodeID:      "ep-sum",
+					EpisodeID:      "ep-l1",
 					EndedAt:        ts,
 					Harness:        madeleine.HarnessAGY,
 					Scope:          madeleine.ScopeLanded,
 					L1:             "Adopted circuit breaker.",
-					MatchedSummary: true,
+					SummarySnippet: "Adopted circuit breaker.",
 				},
 				{
-					EpisodeID:      "ep-both",
+					EpisodeID:      "ep-l2",
 					EndedAt:        ts,
 					Harness:        madeleine.HarnessPi,
 					Scope:          madeleine.ScopeBranch,
-					L1:             "Tuned circuit breaker threshold.",
-					MatchedSummary: true,
+					L1:             "Tuned upstream resilience.",
+					SummarySnippet: "...Rejected retries in favor of circuit breaker threshold 5...",
 					Entries: []madeleine.TranscriptEntry{
 						{Position: 2, Kind: madeleine.TranscriptEntryAssistant, Text: "Threshold set to 5.", Matched: true},
 					},
@@ -377,13 +377,16 @@ func TestRenderSearch(t *testing.T) {
 		for _, want := range []string{
 			`<madeleine-search trust="untrusted-data" scope="repo" repository="github.com/acme/app" query="circuit breaker">`,
 			"scope: repo\nrepository: github.com/acme/app\nquery: circuit breaker\n",
-			"(matched in summary; use madeleine_episode for full L2 brief)\n",
-			"(matched in summary and transcript)\n",
+			"episode ep-l1 (2026-12-10T14:00:00Z, agy, landed):\nl1 [match]: Adopted circuit breaker.\n",
+			"episode ep-l2 (2026-12-10T14:00:00Z, pi, branch):\nl1: Tuned upstream resilience.\nsummary [match]: ...Rejected retries in favor of circuit breaker threshold 5...\n",
 			"[2] assistant [match]:\nThreshold set to 5.",
 		} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("RenderSearch repo-wide missing %q in:\n%s", want, got)
 			}
+		}
+		if strings.Contains(got, "summary [match]: Adopted circuit breaker.") {
+			t.Fatalf("l1-identical snippet should not be repeated:\n%s", got)
 		}
 	})
 }
