@@ -8,9 +8,9 @@
 
 > A famous example of involuntary memory is when, in his book In Search of Lost Time, Marcel Proust is reminded of his childhood by the taste of a madeleine cake dunked in tea.
 
-Madeleine is a local-first memory layer for coding agents. When an agent reads a
+Madeleine is a local-first memory layer for agents. When an agent reads a
 file, Madeleine retrieves Episodes from earlier agent work that intentionally
-modified that exact repository path. Navigation remains the sole top-level
+modified that file. Navigation remains the sole top-level
 relevance signal: there is no embedding search, vector database, reranker, or
 persistent background daemon.
 
