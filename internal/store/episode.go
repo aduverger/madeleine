@@ -302,90 +302,15 @@ func (tx *Tx) FoldLandedEpisodes(ctx context.Context, repositoryID, landedSHA st
 	for _, ep := range episodes {
 		mergedEntries = append(mergedEntries, entriesByEpisode[ep.ID]...)
 	}
-
-	if _, err := tx.tx.ExecContext(ctx,
-		"DELETE FROM episode_entries WHERE episode_id = ?",
-		survivor.ID,
-	); err != nil {
+	if err := replaceEpisodeEntries(ctx, tx.tx, survivor.ID, mergedEntries); err != nil {
 		return false, err
-	}
-	for pos, entry := range mergedEntries {
-		metaJSON := entry.MetaJSON
-		if metaJSON == "" {
-			metaJSON = "{}"
-		}
-		if _, err := tx.tx.ExecContext(ctx, `
-			INSERT INTO episode_entries(episode_id, position, kind, text, meta_json)
-			VALUES (?, ?, ?, ?, ?)`,
-			survivor.ID, pos, entry.Kind, entry.Text, metaJSON,
-		); err != nil {
-			return false, err
-		}
 	}
 
 	for _, ep := range episodes {
 		if ep.ID == survivor.ID {
 			continue
 		}
-		if _, err := tx.tx.ExecContext(ctx, `
-			UPDATE episode_files
-			SET landed = 1
-			WHERE episode_id = ?
-			  AND EXISTS (
-				SELECT 1 FROM episode_files a
-				WHERE a.episode_id = ?
-				  AND a.repository_id = episode_files.repository_id
-				  AND a.path = episode_files.path
-				  AND a.landed = 1
-			  )`,
-			survivor.ID, ep.ID,
-		); err != nil {
-			return false, err
-		}
-		if _, err := tx.tx.ExecContext(ctx, `
-			INSERT OR IGNORE INTO episode_files(episode_id, repository_id, path, landed)
-			SELECT ?, repository_id, path, landed
-			FROM episode_files
-			WHERE episode_id = ?`,
-			survivor.ID, ep.ID,
-		); err != nil {
-			return false, err
-		}
-		if _, err := tx.tx.ExecContext(ctx, `
-			UPDATE episode_commits
-			SET landed_sha = COALESCE(
-					landed_sha,
-					(SELECT a.landed_sha FROM episode_commits a
-					 WHERE a.episode_id = ? AND a.repository_id = episode_commits.repository_id AND a.original_sha = episode_commits.original_sha)
-				),
-			    last_checked_at = COALESCE(
-					last_checked_at,
-					(SELECT a.last_checked_at FROM episode_commits a
-					 WHERE a.episode_id = ? AND a.repository_id = episode_commits.repository_id AND a.original_sha = episode_commits.original_sha)
-				)
-			WHERE episode_id = ? AND landed_sha IS NULL`,
-			ep.ID, ep.ID, survivor.ID,
-		); err != nil {
-			return false, err
-		}
-		if _, err := tx.tx.ExecContext(ctx, `
-			UPDATE OR IGNORE episode_commits
-			SET episode_id = ?
-			WHERE episode_id = ?`,
-			survivor.ID, ep.ID,
-		); err != nil {
-			return false, err
-		}
-		if _, err := tx.tx.ExecContext(ctx,
-			"DELETE FROM episode_commits WHERE episode_id = ?",
-			ep.ID,
-		); err != nil {
-			return false, err
-		}
-		if _, err := tx.tx.ExecContext(ctx,
-			"DELETE FROM episodes WHERE id = ?",
-			ep.ID,
-		); err != nil {
+		if err := absorbEpisodeIntoSurvivor(ctx, tx.tx, survivor.ID, ep.ID); err != nil {
 			return false, err
 		}
 	}
@@ -411,6 +336,92 @@ func (tx *Tx) FoldLandedEpisodes(ctx context.Context, repositoryID, landedSHA st
 		return false, err
 	}
 	return true, nil
+}
+
+func replaceEpisodeEntries(ctx context.Context, tx *sql.Tx, episodeID string, entries []EpisodeEntryRecord) error {
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM episode_entries WHERE episode_id = ?",
+		episodeID,
+	); err != nil {
+		return err
+	}
+	for pos, entry := range entries {
+		metaJSON := entry.MetaJSON
+		if metaJSON == "" {
+			metaJSON = "{}"
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO episode_entries(episode_id, position, kind, text, meta_json)
+			VALUES (?, ?, ?, ?, ?)`,
+			episodeID, pos, entry.Kind, entry.Text, metaJSON,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func absorbEpisodeIntoSurvivor(ctx context.Context, tx *sql.Tx, survivorID, absorbedID string) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE episode_files
+		SET landed = 1
+		WHERE episode_id = ?
+		  AND EXISTS (
+			SELECT 1 FROM episode_files a
+			WHERE a.episode_id = ?
+			  AND a.repository_id = episode_files.repository_id
+			  AND a.path = episode_files.path
+			  AND a.landed = 1
+		  )`,
+		survivorID, absorbedID,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO episode_files(episode_id, repository_id, path, landed)
+		SELECT ?, repository_id, path, landed
+		FROM episode_files
+		WHERE episode_id = ?`,
+		survivorID, absorbedID,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE episode_commits
+		SET landed_sha = COALESCE(
+				landed_sha,
+				(SELECT a.landed_sha FROM episode_commits a
+				 WHERE a.episode_id = ? AND a.repository_id = episode_commits.repository_id AND a.original_sha = episode_commits.original_sha)
+			),
+		    last_checked_at = COALESCE(
+				last_checked_at,
+				(SELECT a.last_checked_at FROM episode_commits a
+				 WHERE a.episode_id = ? AND a.repository_id = episode_commits.repository_id AND a.original_sha = episode_commits.original_sha)
+			)
+		WHERE episode_id = ? AND landed_sha IS NULL`,
+		absorbedID, absorbedID, survivorID,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE OR IGNORE episode_commits
+		SET episode_id = ?
+		WHERE episode_id = ?`,
+		survivorID, absorbedID,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM episode_commits WHERE episode_id = ?",
+		absorbedID,
+	); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx,
+		"DELETE FROM episodes WHERE id = ?",
+		absorbedID,
+	)
+	return err
 }
 
 func listEpisodesByLandedSHA(ctx context.Context, q querier, repositoryID, landedSHA string) ([]EpisodeRecord, error) {
