@@ -297,14 +297,15 @@ func TestContextForPathCapsAtFiveNewestWhileSearchPathFindsOlderLandedEpisode(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fc.Episodes) != 5 {
-		t.Fatalf("len(episodes) = %d, want 5", len(fc.Episodes))
+	if len(fc.Episodes) != 5 || fc.HiddenCount != 2 {
+		t.Fatalf("len(episodes) = %d, HiddenCount = %d, want 5 and 2", len(fc.Episodes), fc.HiddenCount)
 	}
 	if fc.Episodes[0].EpisodeID != ids[6] || fc.Episodes[4].EpisodeID != ids[2] {
 		t.Fatalf("expected newest 5 episodes (6..2), got %#v", fc.Episodes)
 	}
 
-	// Excluding top-5 episodes does not trickle out older episodes 0..1 on re-read.
+	// Excluding top-5 episodes does not trickle out older episodes 0..1 on re-read,
+	// and preserves the pre-exclusion HiddenCount (2).
 	excluded, err := service.ContextForPath(ctx, ContextRequest{
 		RepositoryRoot:    repo,
 		Path:              "hot.go",
@@ -313,8 +314,36 @@ func TestContextForPathCapsAtFiveNewestWhileSearchPathFindsOlderLandedEpisode(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(excluded.Episodes) != 0 {
-		t.Fatalf("expected 0 episodes when top 5 excluded, got %#v", excluded.Episodes)
+	if len(excluded.Episodes) != 0 || excluded.HiddenCount != 2 {
+		t.Fatalf("expected 0 episodes and HiddenCount=2 when top 5 excluded, got %#v", excluded)
+	}
+
+	// Adding an unlanded Tier 2 branch episode increases HiddenCount from 2 to 3.
+	git(t, repo, "checkout", "-b", "feat/extra")
+	writeRepoFile(t, repo, "hot.go", "package hot\nconst V = 99\n")
+	extraTS := baseTime.Add(8 * time.Hour)
+	_ = commitRepo(t, repo, "feat: hot change 8", extraTS.Format(time.RFC3339))
+	if _, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: ConversationKey{Harness: HarnessPi, ExternalID: "conv-branch"},
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: prevSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "b1",
+			Entries:        sampleEntries("branch change"),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "hot.go"}},
+			EndedAt:        extraTS,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	withBranch, err := service.ContextForPath(ctx, ContextRequest{
+		RepositoryRoot: repo,
+		Path:           "hot.go",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withBranch.Episodes) != 5 || withBranch.HiddenCount != 3 {
+		t.Fatalf("with branch episode: len = %d, HiddenCount = %d, want 5 and 3", len(withBranch.Episodes), withBranch.HiddenCount)
 	}
 
 	// SearchEpisodes searches ALL eligible episodes, finding oldest episode 0 beyond the top-5 L1 cap.

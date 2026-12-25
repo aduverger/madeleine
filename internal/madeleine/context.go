@@ -31,7 +31,7 @@ func (s *Service) ContextForPath(ctx context.Context, request ContextRequest) (F
 		return FileContext{}, err
 	}
 
-	summaries, err := s.eligibleEpisodes(
+	summaries, hiddenCount, err := s.eligibleEpisodes(
 		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey, maxEpisodesPerPath,
 	)
 	if err != nil {
@@ -56,8 +56,9 @@ func (s *Service) ContextForPath(ctx context.Context, request ContextRequest) (F
 	}
 
 	return FileContext{
-		Path:     normalizedPath,
-		Episodes: summaries,
+		Path:        normalizedPath,
+		Episodes:    summaries,
+		HiddenCount: hiddenCount,
 	}, nil
 }
 
@@ -88,7 +89,7 @@ func (s *Service) SearchEpisodes(ctx context.Context, request SearchRequest) (Se
 	}
 	repoLabel := labels[repo.id]
 
-	eligible, err := s.eligibleEpisodes(
+	eligible, _, err := s.eligibleEpisodes(
 		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey, searchEligibleLimit,
 	)
 	if err != nil {
@@ -148,7 +149,7 @@ func (s *Service) eligibleEpisodes(
 	repoID, worktreeRoot, path string,
 	callerKey *ConversationKey,
 	limit int,
-) ([]EpisodeSummary, error) {
+) ([]EpisodeSummary, int, error) {
 	var (
 		callerConversationID  string
 		callerCompactionEpoch int
@@ -158,7 +159,7 @@ func (s *Service) eligibleEpisodes(
 			ctx, string(callerKey.Harness), callerKey.ExternalID,
 		)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if found {
 			callerConversationID = conv.ID
@@ -176,26 +177,26 @@ func (s *Service) eligibleEpisodes(
 			ctx, repoID, path, callerConversationID, callerCompactionEpoch, limit,
 		)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		unlandedCandidates, err = s.database.UnlandedCandidatesForPath(
 			ctx, repoID, path, callerConversationID, callerCompactionEpoch,
 		)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	} else {
 		landedCandidates, err = s.database.LandedEpisodesForRepo(
 			ctx, repoID, callerConversationID, callerCompactionEpoch,
 		)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		unlandedCandidates, err = s.database.UnlandedCandidatesForRepo(
 			ctx, repoID, callerConversationID, callerCompactionEpoch,
 		)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 
@@ -219,7 +220,7 @@ func (s *Service) eligibleEpisodes(
 		}
 		commitsByEpisode, err = s.database.CommitsForEpisodesInRepo(ctx, repoID, ids)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 
@@ -289,6 +290,7 @@ func (s *Service) eligibleEpisodes(
 	for _, c := range landedCandidates {
 		appendSummary(c, ScopeLanded)
 	}
+	fetchedLanded := len(result)
 
 	// Tier 2 (branch-local) and Tier 1 (session-live).
 	for _, c := range unlandedCandidates {
@@ -304,14 +306,31 @@ func (s *Service) eligibleEpisodes(
 		}
 	}
 
+	totalEligible := len(result)
+	if limit > 0 && path != "" && fetchedLanded >= limit {
+		totalLanded, countErr := s.database.CountLandedEpisodesForPath(
+			ctx, repoID, path, callerConversationID, callerCompactionEpoch,
+		)
+		if countErr != nil {
+			return nil, 0, countErr
+		}
+		if totalLanded > fetchedLanded {
+			totalEligible += totalLanded - fetchedLanded
+		}
+	}
+
 	sort.Slice(result, func(i, j int) bool {
 		if !result[i].EndedAt.Equal(result[j].EndedAt) {
 			return result[i].EndedAt.After(result[j].EndedAt)
 		}
 		return result[i].EpisodeID > result[j].EpisodeID
 	})
+	hiddenCount := 0
+	if limit > 0 && totalEligible > limit {
+		hiddenCount = totalEligible - limit
+	}
 	if limit > 0 && len(result) > limit {
 		result = result[:limit]
 	}
-	return result, nil
+	return result, hiddenCount, nil
 }
