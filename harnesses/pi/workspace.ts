@@ -32,10 +32,16 @@ export class WorkspaceTracker {
   private readonly pendingTouchPaths = new Set<string>();
   private userBashDirty = false;
 
+  private onReconcileLanded: (() => void) | undefined;
+
   constructor(
     private readonly client: WorkspaceClient,
     private readonly git: GitRunner = defaultGitRunner,
   ) {}
+
+  setOnReconcileLanded(callback: (() => void) | undefined): void {
+    this.onReconcileLanded = callback;
+  }
 
   reset(): void {
     this.gitRootByDirectory.clear();
@@ -65,7 +71,12 @@ export class WorkspaceTracker {
 
     if (!this.reconciledWorktrees.has(root)) {
       this.reconciledWorktrees.add(root);
-      void this.client.reconcileRepository(root, 25, reconcileSignal).catch(() => undefined);
+      void this.client
+        .reconcileRepository(root, 25, reconcileSignal)
+        .then((res) => {
+          if (res.landed > 0) this.onReconcileLanded?.();
+        })
+        .catch(() => undefined);
     }
     return info;
   }

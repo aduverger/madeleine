@@ -429,6 +429,7 @@ type Tx struct {
     func (tx *Tx) EnsureRepository(ctx context.Context, newID string, aliases []RepositoryAlias, createdAt time.Time) (string, error)
     func (tx *Tx) FindEpisodeByBoundary(ctx context.Context, conversationID, boundaryCursor string) (EpisodeRecord, bool, error)
     func (tx *Tx) FindUncommittedEpisodesForPaths(ctx context.Context, conversationID, repositoryID string, paths []string) ([]UncommittedEpisodeRecord, error)
+    func (tx *Tx) FoldLandedEpisodes(ctx context.Context, repositoryID, landedSHA, newEpisodeID string) (bool, error)
     func (tx *Tx) GetEpisode(ctx context.Context, episodeID string) (EpisodeRecord, bool, error)
     func (tx *Tx) InsertEpisodeCommits(ctx context.Context, commits []EpisodeCommitRecord) error
     func (tx *Tx) ListUnlandedCommitsForRepo(ctx context.Context, repositoryID string) ([]EpisodeCommitRecord, error)

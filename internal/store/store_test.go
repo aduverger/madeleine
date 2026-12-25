@@ -265,6 +265,122 @@ func TestEpisodesFTSMigrationBackfillTriggersAndMergedSearch(t *testing.T) {
 	}
 }
 
+func TestFoldLandedEpisodesMergesAcrossBatchesAndPreservesFTSIntegrity(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	database := openTestStore(t, t.TempDir())
+	defer database.Close()
+
+	t1 := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 2, 1, 11, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	landed := "squash-sha-1"
+	l1First := "Feature intent L1."
+	l2First := "First slice L2 rationale."
+	l1Second := "Simplify L1."
+	l2Second := "Second slice L2 rationale."
+	l1Third := "Testify L1."
+	l2Third := "Third slice L2 rationale."
+
+	err := database.WithTransaction(ctx, func(tx *Tx) error {
+		if _, err := tx.EnsureRepository(ctx, "repo-1", []RepositoryAlias{{Kind: "worktree_root", Value: "/repo"}}, t1); err != nil {
+			return err
+		}
+		if _, err := tx.UpsertConversation(ctx, "conv-1", "agy", "ext-1", t1); err != nil {
+			return err
+		}
+		if err := tx.SaveEpisode(ctx, EpisodeRecord{
+			ID: "ep-1", ConversationID: "conv-1", BoundaryCursor: "step:10",
+			SummaryStatus: "published", L1: &l1First, L2: &l2First,
+			StartedAt: t1, EndedAt: t1, CreatedAt: t1, PublishedAt: &t1,
+		}, []EpisodeEntryRecord{
+			{Position: 0, Kind: "assistant", Text: "ep1-entry-token"},
+		}, []EpisodeFileRecord{
+			{EpisodeID: "ep-1", RepositoryID: "repo-1", Path: "shared.go", Landed: true},
+			{EpisodeID: "ep-1", RepositoryID: "repo-1", Path: "reverted.go", Landed: false},
+		}, []EpisodeCommitRecord{
+			{RepositoryID: "repo-1", EpisodeID: "ep-1", OriginalSHA: "c1", CurrentSHA: "c1", LandedSHA: &landed, ObservedAt: t1},
+		}); err != nil {
+			return err
+		}
+		if err := tx.SaveEpisode(ctx, EpisodeRecord{
+			ID: "ep-2", ConversationID: "conv-1", BoundaryCursor: "step:20",
+			SummaryStatus: "published", L1: &l1Second, L2: &l2Second,
+			StartedAt: t2, EndedAt: t2, CreatedAt: t2, PublishedAt: &t2,
+		}, []EpisodeEntryRecord{
+			{Position: 0, Kind: "assistant", Text: "ep2-entry-token"},
+		}, []EpisodeFileRecord{
+			{EpisodeID: "ep-2", RepositoryID: "repo-1", Path: "shared.go", Landed: true},
+			{EpisodeID: "ep-2", RepositoryID: "repo-1", Path: "helper.go", Landed: true},
+		}, []EpisodeCommitRecord{
+			{RepositoryID: "repo-1", EpisodeID: "ep-2", OriginalSHA: "c1", CurrentSHA: "c1", LandedSHA: &landed, ObservedAt: t2},
+			{RepositoryID: "repo-1", EpisodeID: "ep-2", OriginalSHA: "c2", CurrentSHA: "c2", LandedSHA: &landed, ObservedAt: t2},
+		}); err != nil {
+			return err
+		}
+		// Batch 1 folds ep-1 + ep-2 into ep-fold-1 (handling overlapping shared.go and duplicate original_sha c1).
+		folded, err := tx.FoldLandedEpisodes(ctx, "repo-1", landed, "ep-fold-1")
+		if err != nil || !folded {
+			t.Fatalf("first fold = (%v, %v), want (true, nil)", folded, err)
+		}
+
+		// Batch 2 later lands ep-3 onto the same squash SHA and folds into ep-fold-2.
+		if err := tx.SaveEpisode(ctx, EpisodeRecord{
+			ID: "ep-3", ConversationID: "conv-1", BoundaryCursor: "step:30",
+			SummaryStatus: "published", L1: &l1Third, L2: &l2Third,
+			StartedAt: t3, EndedAt: t3, CreatedAt: t3, PublishedAt: &t3,
+		}, []EpisodeEntryRecord{
+			{Position: 0, Kind: "assistant", Text: "ep3-entry-token"},
+		}, []EpisodeFileRecord{
+			{EpisodeID: "ep-3", RepositoryID: "repo-1", Path: "test.go", Landed: true},
+		}, []EpisodeCommitRecord{
+			{RepositoryID: "repo-1", EpisodeID: "ep-3", OriginalSHA: "c3", CurrentSHA: "c3", LandedSHA: &landed, ObservedAt: t3},
+		}); err != nil {
+			return err
+		}
+		folded, err = tx.FoldLandedEpisodes(ctx, "repo-1", landed, "ep-fold-2")
+		if err != nil || !folded {
+			t.Fatalf("second fold = (%v, %v), want (true, nil)", folded, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	survivor, found, err := database.GetEpisode(ctx, "ep-fold-2")
+	if err != nil || !found {
+		t.Fatalf("GetEpisode(ep-fold-2) = (%#v, %v, %v)", survivor, found, err)
+	}
+	if survivor.BoundaryCursor != "step:30" || survivor.SummaryStatus != "pending" || !survivor.StartedAt.Equal(t1) || !survivor.EndedAt.Equal(t3) {
+		t.Fatalf("survivor metadata = %#v", survivor)
+	}
+	if survivor.L1 == nil || *survivor.L1 != l1First {
+		t.Fatalf("survivor L1 = %v, want earliest L1 %q", survivor.L1, l1First)
+	}
+	wantL2 := l2First + "\n\n---\n\n" + l2Second + "\n\n---\n\n" + l2Third
+	if survivor.L2 == nil || *survivor.L2 != wantL2 {
+		t.Fatalf("survivor L2 = %v, want %q", survivor.L2, wantL2)
+	}
+	if survivor.EntryCount != 3 || len(survivor.Commits) != 3 {
+		t.Fatalf("survivor entries=%d commits=%d, want 3 and 3", survivor.EntryCount, len(survivor.Commits))
+	}
+
+	// Verify both FTS5 tables remain healthy and searchable for all folded content.
+	for _, tbl := range []string{"episodes_fts", "episode_entries_fts"} {
+		if _, err := database.db.ExecContext(ctx, "INSERT INTO "+tbl+"("+tbl+") VALUES('integrity-check')"); err != nil {
+			t.Fatalf("%s integrity-check failed: %v", tbl, err)
+		}
+	}
+	for _, token := range []string{"First slice L2 rationale", "ep1-entry-token", "ep2-entry-token", "ep3-entry-token"} {
+		hits, err := database.SearchEligibleEpisodesFTS(ctx, []string{"ep-fold-2"}, token, 5)
+		if err != nil || len(hits) != 1 || hits[0].EpisodeID != "ep-fold-2" {
+			t.Fatalf("FTS search for %q = (%#v, %v)", token, hits, err)
+		}
+	}
+}
+
 func TestBuildFTSQuery(t *testing.T) {
 	t.Parallel()
 

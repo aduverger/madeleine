@@ -230,6 +230,7 @@ func TestThreeTierVisibilityAntiEchoAndPendingFallback(t *testing.T) {
 	}
 
 	// Prove Tier 3 read runs ZERO git calls by clearing PATH completely!
+	// epTier1 and epTier2 shared branchSHA, so reconciliation folded them into 1 landed Episode.
 	t.Setenv("PATH", "")
 	ctxTier3, err := service.ContextForPath(ctx, ContextRequest{
 		RepositoryRoot:  repo,
@@ -239,7 +240,11 @@ func TestThreeTierVisibilityAntiEchoAndPendingFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Tier 3 read with empty PATH (zero git calls) failed: %v", err)
 	}
-	if len(ctxTier3.Episodes) != 2 || ctxTier3.Episodes[0].Scope != ScopeLanded {
+	if len(ctxTier3.Episodes) != 1 ||
+		ctxTier3.Episodes[0].EpisodeID == epTier1.Episode.ID ||
+		ctxTier3.Episodes[0].EpisodeID == epTier2.Episode.ID ||
+		ctxTier3.Episodes[0].Scope != ScopeLanded ||
+		ctxTier3.Episodes[0].L1 != "Smoothed webhook spikes with a token bucket limiter." {
 		t.Fatalf("Tier 3 episodes = %#v", ctxTier3.Episodes)
 	}
 }
