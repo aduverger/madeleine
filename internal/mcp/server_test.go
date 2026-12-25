@@ -201,7 +201,8 @@ func TestMCPHandlesProtocolAndToolErrorsGracefully(t *testing.T) {
 		`{"jsonrpc":"2.0","id":1,"method":"unknown/method"}`,
 		mustMarshalRPC(t, 2, "tools/call", map[string]any{"name": "unknown_tool", "arguments": map[string]any{}}),
 		mustMarshalRPC(t, 3, "tools/call", map[string]any{"name": "madeleine_episode", "arguments": map[string]any{"episode_id": "missing"}}),
-		`{"jsonrpc":"2.0","id":4,"method":"ping"}`,
+		mustMarshalRPC(t, 4, "tools/call", map[string]any{"name": "madeleine_history"}),
+		`{"jsonrpc":"2.0","id":5,"method":"ping"}`,
 	}
 
 	var output bytes.Buffer
@@ -211,8 +212,8 @@ func TestMCPHandlesProtocolAndToolErrorsGracefully(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
-	if len(lines) != 5 {
-		t.Fatalf("got %d responses, want 5:\n%s", len(lines), output.String())
+	if len(lines) != 6 {
+		t.Fatalf("got %d responses, want 6:\n%s", len(lines), output.String())
 	}
 	if !strings.Contains(lines[0], `"code":-32700`) {
 		t.Fatalf("parse error response = %s", lines[0])
@@ -226,8 +227,11 @@ func TestMCPHandlesProtocolAndToolErrorsGracefully(t *testing.T) {
 	if !strings.Contains(lines[3], `"isError":true`) {
 		t.Fatalf("missing episode response = %s", lines[3])
 	}
-	if !strings.Contains(lines[4], `"id":4`) {
-		t.Fatalf("server did not stay healthy for subsequent ping: %s", lines[4])
+	if !strings.Contains(lines[4], `"isError":true`) || !strings.Contains(lines[4], "not inside a Git repository") {
+		t.Fatalf("omitted-arguments history response = %s, want workDir non-git error", lines[4])
+	}
+	if !strings.Contains(lines[5], `"id":5`) {
+		t.Fatalf("server did not stay healthy for subsequent ping: %s", lines[5])
 	}
 }
 

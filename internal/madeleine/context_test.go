@@ -2,6 +2,7 @@ package madeleine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -391,6 +392,13 @@ func TestContextForPathCapsAtFiveNewestWhileSearchPathFindsOlderLandedEpisode(t 
 	if olderHist.TotalCount != 8 || len(olderHist.Episodes) != 3 || olderHist.Episodes[2].EpisodeID != ids[0] {
 		t.Fatalf("HistoryEpisodes(offset=5) = %#v, want 3 older episodes ending with %s", olderHist, ids[0])
 	}
+	if _, err := service.HistoryEpisodes(ctx, HistoryRequest{
+		RepositoryRoot: repo,
+		Path:           "hot.go",
+		Offset:         8,
+	}); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("HistoryEpisodes(offset=8) err = %v, want ErrInvalidState", err)
+	}
 }
 
 func TestSearchEpisodesRepoWideMatchesSummariesAndRespectsBranchVisibility(t *testing.T) {
@@ -453,7 +461,7 @@ func TestSearchEpisodesRepoWideMatchesSummariesAndRespectsBranchVisibility(t *te
 		t.Fatal(err)
 	}
 
-	// While on feat/abandoned, repo-wide search (Path == "") finds BOTH landed and active-branch episodes.
+	// While on feat/abandoned, repo-wide search and history (Path == "") see BOTH landed and active-branch episodes.
 	onBranch, err := service.SearchEpisodes(ctx, SearchRequest{
 		RepositoryRoot: repo,
 		Query:          "idempotency-envelope-strategy",
@@ -464,8 +472,18 @@ func TestSearchEpisodesRepoWideMatchesSummariesAndRespectsBranchVisibility(t *te
 	if onBranch.Path != "" || onBranch.RepositoryLabel != "github.com/acme/repo-wide" || len(onBranch.Hits) != 2 {
 		t.Fatalf("repo-wide on branch = %#v, want 2 hits and repo label", onBranch)
 	}
+	histOnBranch, err := service.HistoryEpisodes(ctx, HistoryRequest{
+		RepositoryRoot: repo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if histOnBranch.Path != "" || histOnBranch.RepositoryLabel != "github.com/acme/repo-wide" ||
+		histOnBranch.TotalCount != 2 || len(histOnBranch.Episodes) != 2 {
+		t.Fatalf("repo-wide history on branch = %#v, want 2 episodes and repo label", histOnBranch)
+	}
 
-	// Switching back to main hides the unlanded branch episode; only the L2 summary hit remains.
+	// Switching back to main hides the unlanded branch episode for both search and history.
 	git(t, repo, "checkout", "main")
 	onMain, err := service.SearchEpisodes(ctx, SearchRequest{
 		RepositoryRoot: repo,
@@ -478,5 +496,14 @@ func TestSearchEpisodesRepoWideMatchesSummariesAndRespectsBranchVisibility(t *te
 		onMain.Hits[0].SummarySnippet == "" || len(onMain.Hits[0].Entries) != 0 {
 		t.Fatalf("repo-wide on main = %#v, want only landed summary hit %s (not abandoned %s)",
 			onMain.Hits, epLanded.Episode.ID, epAbandoned.Episode.ID)
+	}
+	histOnMain, err := service.HistoryEpisodes(ctx, HistoryRequest{
+		RepositoryRoot: repo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if histOnMain.TotalCount != 1 || len(histOnMain.Episodes) != 1 || histOnMain.Episodes[0].EpisodeID != epLanded.Episode.ID {
+		t.Fatalf("repo-wide history on main = %#v, want only landed episode %s", histOnMain, epLanded.Episode.ID)
 	}
 }
