@@ -61,7 +61,7 @@
   "devDependencies": {
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
-    "@types/node": "22.20.1",
+    "@types/node": "25.9.13",
     "typebox": "1.4.8",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
