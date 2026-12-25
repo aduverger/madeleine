@@ -23,6 +23,7 @@
   "files": [
     "commands.ts",
     "episode-tool.ts",
+    "history-tool.ts",
     "index.ts",
     "lifecycle.ts",
     "rpc.ts",

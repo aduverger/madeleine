@@ -140,8 +140,8 @@ func TestPiHarnessStaysThin(t *testing.T) {
 			allowInFile: map[string]bool{"transcript.ts": true},
 		},
 		{
-			name:    "XML block tags (<madeleine-episode|transcript|search>)",
-			pattern: regexp.MustCompile(`</?madeleine-(episode|transcript|search)\b`),
+			name:    "XML block tags (<madeleine-episode|transcript|history|search>)",
+			pattern: regexp.MustCompile(`</?madeleine-(episode|transcript|history|search)\b`),
 		},
 		{
 			name:    "summary prompt or parser duplication",

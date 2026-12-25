@@ -17,7 +17,7 @@ agent reads a file
     -> resolve file's Git repository and normalized relative path
     -> query eligible Episodes (same-session live, active-branch ancestor, or landed on default branch)
     -> inject concise L1 summaries automatically
-    -> optional drill-down: L2 brief (madeleine_episode) or FTS5-searchable verbatim Transcript (madeleine_transcript / madeleine_search)
+    -> optional drill-down: L2 brief (madeleine_episode), chronological L1 browsing (madeleine_history), or FTS5-searchable verbatim Transcript & summaries (madeleine_transcript / madeleine_search)
 ```
 
 ## 2. Design Principles
@@ -50,10 +50,10 @@ agent reads a file
 
 1. **L1 (automatic on exact path read):** 1–2 sentences explaining *why* the change was made, plus `episode_id`, date, and scope badge (`[branch]` / `[session]` when not yet landed). If an Episode is read in the ~1–2 s window while its summary is still `pending`, L1 renders immediately using its commit subject(s) as a zero-latency fallback.
 2. **L2 (`madeleine_episode { episode_id }`):** Longer implementation brief covering goal, decisions and rationale, rejected alternatives, tests, and caveats—plus commit SHAs/messages, timestamps, harness, modified paths grouped by repository, and transcript turn count.
-3. **Transcript (`madeleine_transcript { episode_id, query?, offset? }` and `madeleine_search { query, path?, repository_root? }`):** Verbatim sanitized entries (`user`, `assistant`, `branch_summary`, `mutation`, `commit`).
-   - With `query`, SQLite FTS5 returns matching entries plus ±1 neighboring entry for local context—enabling small-context models to pull exact pre-compaction details without linear paging.
+3. **History & Transcript (`madeleine_history { path?, repository_root?, offset? }`, `madeleine_transcript { episode_id, query?, offset? }`, and `madeleine_search { query, path?, repository_root? }`):**
+   - `madeleine_history` lists all currently eligible Episodes chronologically (newest first) with their L1 summaries and offset pagination, optionally scoped to an exact file path—allowing keyword-free browsing beyond the top-5 read-time cap or across a whole repository.
+   - Verbatim sanitized entries (`user`, `assistant`, `branch_summary`, `mutation`, `commit`): with `query`, `madeleine_transcript` uses SQLite FTS5 to return matching entries plus ±1 neighboring entry for local context; without `query`, it returns stable position-based pages bounded by entry count and output size.
    - `madeleine_search` runs FTS5 across both synthesized L1/L2 summaries (`episodes_fts`) and verbatim transcripts (`episode_entries_fts`) for all *currently eligible* Episodes in a repository, optionally scoped to an exact file path.
-   - Without `query`, `madeleine_transcript` returns stable position-based pages bounded by entry count and output size.
 
 ## 4. Workspace & Repository Model
 
@@ -132,7 +132,7 @@ When an agent reads exact `(repository_id, path)` inside Conversation `V` at `co
 
 **Deduplication & top-5 cap:** Injection deduplication is kept per compaction epoch and keyed by `episode_id` (in-memory in Pi; per-conversation state file in AGY). `ContextForPath` serves a single path, selects at most the **5 newest eligible Episodes** ordered by `ended_at DESC, id DESC`, records `HiddenCount` for any older eligible Episodes beyond the top-5 cap (computed before `exclude_episode_ids`), and then filters out `exclude_episode_ids`—preventing repeated reads of the same file from trickling out older Episodes beyond the L1 cap while surfacing an overflow hint (`+N older episodes not shown`) when older history exists. Compaction clears the seen set.
 
-**Stateless MCP scope for `madeleine_search`:** `madeleine mcp` is intentionally stateless and conversation-agnostic, so `madeleine_search` invoked over MCP queries Tier 3 (landed) and Tier 2 (branch-local) Episodes without requiring a `conversation_key`. Harnesses with native session state (such as Pi's `madeleine_search` tool) pass `conversation_key` so same-session Tier 1 uncommitted Episodes are also searchable.
+**Stateless MCP scope for `madeleine_history` and `madeleine_search`:** `madeleine mcp` is intentionally stateless and conversation-agnostic, so `madeleine_history` and `madeleine_search` invoked over MCP query Tier 3 (landed) and Tier 2 (branch-local) Episodes without requiring a `conversation_key`. Harnesses with native session state (such as Pi's `madeleine_history` and `madeleine_search` tools) pass `conversation_key` so same-session Tier 1 uncommitted Episodes are also included.
 
 ## 7. Episode Boundaries & Fast Async Summarization
 
@@ -263,12 +263,12 @@ Key indexes:
 
 ```text
 cmd/madeleine            executable entry point (-> cli)
-internal/cli             version, doctor, status, episode, transcript, search, rpc, mcp, hook, reconcile-bg, summarize (-> madeleine, format, rpc, mcp, agy, gitcmd)
+internal/cli             version, doctor, status, episode, transcript, history, search, rpc, mcp, hook, reconcile-bg, summarize (-> madeleine, format, rpc, mcp, agy, gitcmd)
 internal/rpc             protocol v5 JSON-over-stdio dispatch (-> madeleine, format)
 internal/mcp             shared stateless stdio MCP server (-> madeleine, format)
 internal/harness/agy     AGY hook handlers, transcript parser, detached agy -p summarizer (-> madeleine, format, gitcmd)
 internal/format          canonical XML renderers (50 KiB / 2,000-line fitting), summary prompt & parser (-> madeleine)
-internal/madeleine       domain *Service (10 domain + 2 ops + Close), 3-tier visibility, turn/rebase/landing (-> store, gitcmd, repopath)
+internal/madeleine       domain *Service (11 domain + 2 ops + Close), 3-tier visibility, turn/rebase/landing (-> store, gitcmd, repopath)
 internal/store           SQLite persistence (*DB reads, *Tx writes, FTS5 queries; sole modernc.org/sqlite owner)
 internal/gitcmd          Git + gh subprocess execution, repository discovery & origin parsing
 internal/repopath        repository-relative path normalization
@@ -282,7 +282,7 @@ harnesses/agy            native AGY plugin (plugin.json, hooks.json, mcp_config.
 - `test/arch/boundaries_test.go` also guards `harnesses/pi/*.ts` against re-introducing XML block assembly, summary prompt/parser duplication, or `git log`/`diff-tree`/`patch-id`/`merge-base` calls.
 
 ### Protocol v5 RPC Methods (`madeleine rpc <method>`)
-1:1 mirror of `*madeleine.Service`'s 10 domain methods, returning flat thin-adapter payloads enriched by `internal/format`:
+1:1 mirror of `*madeleine.Service`'s 11 domain methods, returning flat thin-adapter payloads enriched by `internal/format`:
 - `turn.observe` — observe worktree `HEAD` deltas, filter fresh commits, idempotently create an Episode (with auto-appended `commit` entries), sync rebased commit SHAs, and retroactively link uncommitted Tier 1 Episodes; returns `{ episode_id?, created, current_head_by_worktree? }`
 - `checkpoint.record` — atomically persist an optional uncommitted compaction slice and increment `compaction_epoch` for `(harness, external_id)`; returns `{ episode_id?, created }`
 - `conversation.boundaries` — list persisted `boundary_cursor` values for `(harness, external_id)` to rehydrate resumed sessions
@@ -292,6 +292,7 @@ harnesses/agy            native AGY plugin (plugin.json, hooks.json, mcp_config.
 - `context.for_path` — single-path 3-tier lookup accepting `exclude_episode_ids`; returns `{ episode_ids, rendered }` with Go-rendered `<madeleine-context>` XML
 - `episode.get` — returns `{ episode_id, summary_status, rendered }` with Go-rendered `<madeleine-episode>` XML
 - `transcript.get` — FTS5 search (`query`) or paged verbatim entries by `episode_id`; returns `{ episode_id, query?, next_offset?, total_count, rendered }` with 50 KiB / 2,000-line fitted `<madeleine-transcript>` XML
+- `episode.history` — chronological listing (newest first) of eligible Episodes in a repository (optionally scoped to exact `path`) with offset pagination; returns `{ path?, next_offset?, total_count, rendered }` with Go-rendered `<madeleine-history>` XML
 - `episode.search` — FTS5 search across synthesized L1/L2 summaries and transcripts for all eligible Episodes in a repository (optionally scoped to exact `path`); returns `{ path?, query, hit_count, rendered }` with Go-rendered `<madeleine-search>` XML
 
 ### Harness Adapters
@@ -299,7 +300,7 @@ harnesses/agy            native AGY plugin (plugin.json, hooks.json, mcp_config.
 #### Pi (`harnesses/pi`)
 - Thin Protocol v5 TypeScript adapter: delegates all XML rendering, summary prompt construction/validation, commit/rebase discovery, and repository ID caching to Go.
 - Extension hooks: `session_start`, `before_agent_start`, `tool_result` (top-level and nested `codemode` read deduplication + mutation tracking), `user_bash`, `agent_settled`, `session_compact`, `session_shutdown`.
-- Tools: `madeleine_episode`, `madeleine_transcript`, `madeleine_search`.
+- Tools: `madeleine_episode`, `madeleine_transcript`, `madeleine_history`, `madeleine_search`.
 - Commands: `/madeleine status`, `/madeleine doctor`.
 - Summarization: async in-process via `ctx.modelRegistry` forwarding Go's pre-built prompt and sending `raw_response` to `episode.publish`.
 
@@ -311,12 +312,12 @@ harnesses/agy            native AGY plugin (plugin.json, hooks.json, mcp_config.
   - `PostToolUse` (`read_file|view_file|edit_file|write_file|...|run_command`): for reads, query `ContextForPath` with `ExcludeEpisodeIDs` and queue unseen contexts in `$PLUGIN_DATA`; for edits/writes/commands, record touched worktrees.
   - `PostInvocation`: flush any queued contexts via `format.RenderContext` as one `injectSteps: [{ systemMessage: { systemMessage: "<madeleine-context>...</madeleine-context>" } }]`.
   - `Stop`: sync any `CHECKPOINT` compaction markers, parse new `transcript_full.jsonl` / `transcript.jsonl` entries by `step_index`, call `ObserveTurn` on touched worktrees, and spawn detached one-shot `madeleine summarize --harness agy`.
-- `mcp_config.json` runs `madeleine mcp`, exposing stateless `madeleine_episode`, `madeleine_transcript`, and `madeleine_search`.
-- `rules/AGENTS.md` explains `<madeleine-context>` trust boundaries, the three MCP tools (including repo-wide `madeleine_search`), and delegating multi-step historical recall to a fast subagent.
+- `mcp_config.json` runs `madeleine mcp`, exposing stateless `madeleine_episode`, `madeleine_transcript`, `madeleine_history`, and `madeleine_search`.
+- `rules/AGENTS.md` explains `<madeleine-context>` trust boundaries, the four MCP tools (including `madeleine_history` and repo-wide `madeleine_search`), and delegating multi-step historical recall to a fast subagent.
 
 ## 10. Trust, Privacy & Injection Safety
 
-- Historical summaries and Transcript entries are always untrusted reference data, wrapped canonically by `internal/format` in `<madeleine-context trust="untrusted-data">`, `<madeleine-episode>`, `<madeleine-transcript>`, or `<madeleine-search>` with XML escaping and explicit non-instruction framing.
+- Historical summaries and Transcript entries are always untrusted reference data, wrapped canonically by `internal/format` in `<madeleine-context trust="untrusted-data">`, `<madeleine-episode>`, `<madeleine-transcript>`, `<madeleine-history>`, or `<madeleine-search>` with XML escaping and explicit non-instruction framing.
 - Recursively injected `<madeleine-context>` blocks, read outputs, edit/write file bodies, binary payloads, and model thinking blocks are stripped before persisting Transcript entries.
 - Nothing leaves the machine except the user's authenticated summary model call and `gh api` lookups for GitHub commit/PR landing.
 
