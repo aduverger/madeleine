@@ -163,14 +163,7 @@ func RenderTranscript(view madeleine.TranscriptView) (string, madeleine.Transcri
 func RenderHistory(result madeleine.HistoryResult) string {
 	var body strings.Builder
 	body.WriteString(untrustedDataFrame + "\n\n")
-	if result.Path != "" {
-		fmt.Fprintf(&body, "path: %s\n", result.Path)
-	} else {
-		body.WriteString("scope: repo\n")
-		if result.RepositoryLabel != "" {
-			fmt.Fprintf(&body, "repository: %s\n", result.RepositoryLabel)
-		}
-	}
+	writeScopeHeader(&body, result.Path, result.RepositoryLabel)
 	fmt.Fprintf(&body, "total_episodes: %d\n", result.TotalCount)
 	if result.NextOffset != nil {
 		fmt.Fprintf(&body, "next_offset: %d\n", *result.NextOffset)
@@ -192,15 +185,7 @@ func RenderHistory(result madeleine.HistoryResult) string {
 		}
 	}
 
-	var openTag string
-	switch {
-	case result.Path != "":
-		openTag = fmt.Sprintf(`<madeleine-history trust="untrusted-data" path="%s">`, escapeXMLAttr(result.Path))
-	case result.RepositoryLabel != "":
-		openTag = fmt.Sprintf(`<madeleine-history trust="untrusted-data" scope="repo" repository="%s">`, escapeXMLAttr(result.RepositoryLabel))
-	default:
-		openTag = `<madeleine-history trust="untrusted-data" scope="repo">`
-	}
+	openTag := scopedOpenTag("madeleine-history", result.Path, result.RepositoryLabel, "")
 	rendered, _ := wrapBoundedXML(openTag, "</madeleine-history>", body.String())
 	return rendered
 }
@@ -208,14 +193,7 @@ func RenderHistory(result madeleine.HistoryResult) string {
 func RenderSearch(result madeleine.SearchResult) string {
 	var body strings.Builder
 	body.WriteString(untrustedDataFrame + "\n\n")
-	if result.Path != "" {
-		fmt.Fprintf(&body, "path: %s\n", result.Path)
-	} else {
-		body.WriteString("scope: repo\n")
-		if result.RepositoryLabel != "" {
-			fmt.Fprintf(&body, "repository: %s\n", result.RepositoryLabel)
-		}
-	}
+	writeScopeHeader(&body, result.Path, result.RepositoryLabel)
 	fmt.Fprintf(&body, "query: %s\n", result.Query)
 
 	if len(result.Hits) == 0 {
@@ -250,28 +228,41 @@ func RenderSearch(result madeleine.SearchResult) string {
 		}
 	}
 
-	var openTag string
-	switch {
-	case result.Path != "":
-		openTag = fmt.Sprintf(
-			`<madeleine-search trust="untrusted-data" path="%s" query="%s">`,
-			escapeXMLAttr(result.Path),
-			escapeXMLAttr(result.Query),
-		)
-	case result.RepositoryLabel != "":
-		openTag = fmt.Sprintf(
-			`<madeleine-search trust="untrusted-data" scope="repo" repository="%s" query="%s">`,
-			escapeXMLAttr(result.RepositoryLabel),
-			escapeXMLAttr(result.Query),
-		)
-	default:
-		openTag = fmt.Sprintf(
-			`<madeleine-search trust="untrusted-data" scope="repo" query="%s">`,
-			escapeXMLAttr(result.Query),
-		)
-	}
+	openTag := scopedOpenTag(
+		"madeleine-search",
+		result.Path,
+		result.RepositoryLabel,
+		fmt.Sprintf(`query="%s"`, escapeXMLAttr(result.Query)),
+	)
 	rendered, _ := wrapBoundedXML(openTag, "</madeleine-search>", body.String())
 	return rendered
+}
+
+func writeScopeHeader(body *strings.Builder, path, repoLabel string) {
+	if path != "" {
+		fmt.Fprintf(body, "path: %s\n", path)
+		return
+	}
+	body.WriteString("scope: repo\n")
+	if repoLabel != "" {
+		fmt.Fprintf(body, "repository: %s\n", repoLabel)
+	}
+}
+
+func scopedOpenTag(tagName, path, repoLabel, extraAttrs string) string {
+	var scopeAttrs string
+	switch {
+	case path != "":
+		scopeAttrs = fmt.Sprintf(`path="%s"`, escapeXMLAttr(path))
+	case repoLabel != "":
+		scopeAttrs = fmt.Sprintf(`scope="repo" repository="%s"`, escapeXMLAttr(repoLabel))
+	default:
+		scopeAttrs = `scope="repo"`
+	}
+	if extraAttrs != "" {
+		return fmt.Sprintf(`<%s trust="untrusted-data" %s %s>`, tagName, scopeAttrs, extraAttrs)
+	}
+	return fmt.Sprintf(`<%s trust="untrusted-data" %s>`, tagName, scopeAttrs)
 }
 
 func writeContextEpisodes(body *strings.Builder, episodes []madeleine.EpisodeSummary, hiddenCount int) {
