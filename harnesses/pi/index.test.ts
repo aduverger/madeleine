@@ -43,6 +43,9 @@ function createStubClient(overrides: Partial<MadeleineClient> = {}): MadeleineCl
     async getTranscript() {
       throw new Error("unused");
     },
+    async historyEpisodes() {
+      throw new Error("unused");
+    },
     async searchEpisodes() {
       throw new Error("unused");
     },
@@ -78,7 +81,12 @@ describe("registerMadeleine (v0.2)", () => {
 
     registerMadeleine(pi, client);
 
-    expect(tools.sort()).toEqual(["madeleine_episode", "madeleine_search", "madeleine_transcript"]);
+    expect(tools.sort()).toEqual([
+      "madeleine_episode",
+      "madeleine_history",
+      "madeleine_search",
+      "madeleine_transcript",
+    ]);
     expect(commands).toEqual(["madeleine"]);
     expect(events).not.toContain("session_before_tree");
     expect(events).not.toContain("session_tree");

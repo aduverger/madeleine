@@ -363,6 +363,34 @@ func TestContextForPathCapsAtFiveNewestWhileSearchPathFindsOlderLandedEpisode(t 
 	if len(search.Hits) != 1 || search.Hits[0].EpisodeID != ids[0] {
 		t.Fatalf("SearchEpisodes hits = %#v, want oldest episode %s", search.Hits, ids[0])
 	}
+
+	// HistoryEpisodes lists all 8 eligible episodes (7 landed + 1 branch) newest-first without needing a query,
+	// and supports offset pagination (e.g. offset=5 fetches older episodes beyond the top-5 read cap).
+	allHist, err := service.HistoryEpisodes(ctx, HistoryRequest{
+		RepositoryRoot: repo,
+		Path:           "hot.go",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allHist.TotalCount != 8 || len(allHist.Episodes) != 8 || allHist.NextOffset != nil {
+		t.Fatalf("HistoryEpisodes(offset=0) = %#v, want 8 episodes and nil NextOffset", allHist)
+	}
+	if allHist.Episodes[7].EpisodeID != ids[0] {
+		t.Fatalf("oldest episode = %s, want %s", allHist.Episodes[7].EpisodeID, ids[0])
+	}
+
+	olderHist, err := service.HistoryEpisodes(ctx, HistoryRequest{
+		RepositoryRoot: repo,
+		Path:           "hot.go",
+		Offset:         5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if olderHist.TotalCount != 8 || len(olderHist.Episodes) != 3 || olderHist.Episodes[2].EpisodeID != ids[0] {
+		t.Fatalf("HistoryEpisodes(offset=5) = %#v, want 3 older episodes ending with %s", olderHist, ids[0])
+	}
 }
 
 func TestSearchEpisodesRepoWideMatchesSummariesAndRespectsBranchVisibility(t *testing.T) {

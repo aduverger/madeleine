@@ -13,6 +13,7 @@ func BuildSummaryPrompt(pending madeleine.PendingEpisode) string
 func ParseSummary(raw []byte) (string, string, error)
 func RenderContext(contexts []madeleine.FileContext) string
 func RenderEpisode(episode madeleine.Episode) string
+func RenderHistory(result madeleine.HistoryResult) string
 func RenderSearch(result madeleine.SearchResult) string
 func RenderTranscript(view madeleine.TranscriptView) (string, madeleine.TranscriptView)
 
@@ -164,6 +165,19 @@ type FileContext struct {
 	HiddenCount int              `json:"hidden_count,omitempty"`
 }
 type Harness string
+type HistoryRequest struct {
+	RepositoryRoot  string           `json:"repository_root,omitempty"`
+	Path            string           `json:"path,omitempty"`
+	ConversationKey *ConversationKey `json:"conversation_key,omitempty"`
+	Offset          int              `json:"offset,omitempty"`
+}
+type HistoryResult struct {
+	RepositoryLabel string           `json:"repository_label,omitempty"`
+	Path            string           `json:"path,omitempty"`
+	Episodes        []EpisodeSummary `json:"episodes"`
+	NextOffset      *int             `json:"next_offset,omitempty"`
+	TotalCount      int              `json:"total_count"`
+}
 type ObserveTurnRequest struct {
 	ConversationKey ConversationKey `json:"conversation_key"`
 	TurnStartedAt   time.Time       `json:"turn_started_at,omitzero"`
@@ -224,6 +238,7 @@ type Service struct {
     func (s *Service) ContextForPath(ctx context.Context, request ContextRequest) (FileContext, error)
     func (s *Service) GetEpisode(ctx context.Context, episodeID EpisodeID) (Episode, error)
     func (s *Service) GetTranscript(ctx context.Context, request TranscriptRequest) (TranscriptView, error)
+    func (s *Service) HistoryEpisodes(ctx context.Context, request HistoryRequest) (HistoryResult, error)
     func (s *Service) ListConversationBoundaries(ctx context.Context, key ConversationKey) ([]string, error)
     func (s *Service) ListPendingEpisodes(ctx context.Context, limit int) ([]PendingEpisode, error)
     func (s *Service) ObserveTurn(ctx context.Context, request ObserveTurnRequest) (ObserveTurnResult, error)

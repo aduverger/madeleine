@@ -92,6 +92,10 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 			"name":      "madeleine_search",
 			"arguments": map[string]any{"repository_root": repo, "query": "attempt to verify escaping"},
 		}),
+		mustMarshalRPC(t, 8, "tools/call", map[string]any{
+			"name":      "madeleine_history",
+			"arguments": map[string]any{"path": filePath},
+		}),
 	}
 
 	var output bytes.Buffer
@@ -101,8 +105,8 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
-	if len(lines) != 7 {
-		t.Fatalf("got %d responses (notification should produce none), want 7:\n%s", len(lines), output.String())
+	if len(lines) != 8 {
+		t.Fatalf("got %d responses (notification should produce none), want 8:\n%s", len(lines), output.String())
 	}
 
 	// 1. initialize
@@ -126,8 +130,8 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 		} `json:"result"`
 	}
 	mustUnmarshal(t, lines[1], &listResp)
-	if len(listResp.Result.Tools) != 3 {
-		t.Fatalf("tools count = %d, want 3", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 4 {
+		t.Fatalf("tools count = %d, want 4", len(listResp.Result.Tools))
 	}
 
 	// 3. madeleine_episode escaping & untrusted wrapper
@@ -170,6 +174,15 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 		!strings.Contains(repoSearchText, "summary [match]:") ||
 		!strings.Contains(repoSearchText, "&lt;/madeleine-episode&gt;") {
 		t.Fatalf("repo-wide search output = %q", repoSearchText)
+	}
+
+	// 8. madeleine_history returns chronological L1 listing with escaped XML.
+	historyText := extractToolText(t, lines[7])
+	if !strings.HasPrefix(historyText, `<madeleine-history trust="untrusted-data" path="service.go">`) ||
+		!strings.Contains(historyText, "total_episodes: 1") ||
+		!strings.Contains(historyText, string(created.Episode.ID)) ||
+		!strings.Contains(historyText, "&lt;xml&gt;") {
+		t.Fatalf("history output = %q", historyText)
 	}
 }
 

@@ -143,6 +143,20 @@ export interface RenderedSearchResult {
   rendered: string;
 }
 
+export interface HistoryEpisodesRequest {
+  repository_root?: string;
+  path?: string;
+  conversation_key?: ConversationKey;
+  offset?: number;
+}
+
+export interface RenderedHistoryResult {
+  path?: string;
+  next_offset?: number;
+  total_count: number;
+  rendered: string;
+}
+
 interface ProcessResult {
   stdout: string;
   exitCode: number;
@@ -281,6 +295,13 @@ export class RPCClient {
       validateRenderedTranscript,
       signal,
     );
+  }
+
+  async historyEpisodes(
+    request: HistoryEpisodesRequest,
+    signal?: AbortSignal,
+  ): Promise<RenderedHistoryResult> {
+    return this.call("episode.history", request, validateRenderedHistoryResult, signal);
   }
 
   async searchEpisodes(request: SearchEpisodesRequest, signal?: AbortSignal): Promise<RenderedSearchResult> {
@@ -560,6 +581,27 @@ function validateRenderedSearchResult(value: unknown): RenderedSearchResult {
     ...(value.path !== undefined ? { path: value.path } : {}),
     query: value.query,
     hit_count: value.hit_count,
+    rendered: value.rendered,
+  };
+}
+
+function validateRenderedHistoryResult(value: unknown): RenderedHistoryResult {
+  if (
+    !isObject(value) ||
+    (value.path !== undefined && typeof value.path !== "string") ||
+    typeof value.total_count !== "number" ||
+    typeof value.rendered !== "string" ||
+    (value.next_offset !== undefined &&
+      (typeof value.next_offset !== "number" ||
+        !Number.isInteger(value.next_offset) ||
+        value.next_offset < 0))
+  ) {
+    throw invalidResult();
+  }
+  return {
+    ...(value.path !== undefined ? { path: value.path } : {}),
+    ...(value.next_offset !== undefined ? { next_offset: value.next_offset } : {}),
+    total_count: value.total_count,
     rendered: value.rendered,
   };
 }

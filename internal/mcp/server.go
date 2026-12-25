@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -172,6 +173,8 @@ func (s *Server) handleToolCall(ctx context.Context, req jsonRPCRequest) jsonRPC
 		result = s.callEpisode(ctx, params.Arguments)
 	case "madeleine_transcript":
 		result = s.callTranscript(ctx, params.Arguments)
+	case "madeleine_history":
+		result = s.callHistory(ctx, params.Arguments)
 	case "madeleine_search":
 		result = s.callSearch(ctx, params.Arguments)
 	default:
@@ -220,6 +223,33 @@ func (s *Server) callTranscript(ctx context.Context, rawArgs json.RawMessage) to
 	return toolText(rendered)
 }
 
+func (s *Server) callHistory(ctx context.Context, rawArgs json.RawMessage) toolCallResult {
+	var args struct {
+		Path           string `json:"path"`
+		RepositoryRoot string `json:"repository_root"`
+		Offset         int    `json:"offset"`
+	}
+	if len(bytes.TrimSpace(rawArgs)) > 0 {
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return toolError("invalid request parameters")
+		}
+	}
+	if args.Offset < 0 {
+		return toolError("offset must be non-negative")
+	}
+
+	repoRoot, targetPath := s.resolveScope(args.RepositoryRoot, args.Path)
+	result, err := s.service.HistoryEpisodes(ctx, madeleine.HistoryRequest{
+		RepositoryRoot: repoRoot,
+		Path:           targetPath,
+		Offset:         args.Offset,
+	})
+	if err != nil {
+		return toolError(friendlyToolError(err))
+	}
+	return toolText(format.RenderHistory(result))
+}
+
 func (s *Server) callSearch(ctx context.Context, rawArgs json.RawMessage) toolCallResult {
 	var args struct {
 		Path           string `json:"path"`
@@ -230,16 +260,7 @@ func (s *Server) callSearch(ctx context.Context, rawArgs json.RawMessage) toolCa
 		return toolError("query is required")
 	}
 
-	targetPath := strings.TrimSpace(args.Path)
-	repoRoot := strings.TrimSpace(args.RepositoryRoot)
-	if targetPath != "" {
-		if repoRoot == "" && !filepath.IsAbs(targetPath) && s.workDir != "" {
-			targetPath = filepath.Join(s.workDir, targetPath)
-		}
-	} else if repoRoot == "" {
-		repoRoot = s.workDir
-	}
-
+	repoRoot, targetPath := s.resolveScope(args.RepositoryRoot, args.Path)
 	result, err := s.service.SearchEpisodes(ctx, madeleine.SearchRequest{
 		RepositoryRoot: repoRoot,
 		Path:           targetPath,
@@ -249,6 +270,21 @@ func (s *Server) callSearch(ctx context.Context, rawArgs json.RawMessage) toolCa
 		return toolError(friendlyToolError(err))
 	}
 	return toolText(format.RenderSearch(result))
+}
+
+func (s *Server) resolveScope(rawRepo, rawPath string) (string, string) {
+	targetPath := strings.TrimSpace(rawPath)
+	repoRoot := strings.TrimSpace(rawRepo)
+	if targetPath != "" {
+		if repoRoot == "" && !filepath.IsAbs(targetPath) && s.workDir != "" {
+			targetPath = filepath.Join(s.workDir, targetPath)
+		}
+		return repoRoot, targetPath
+	}
+	if repoRoot == "" {
+		repoRoot = s.workDir
+	}
+	return repoRoot, ""
 }
 
 func toolDefinitions() []toolDefinition {
@@ -289,6 +325,29 @@ func toolDefinitions() []toolDefinition {
 					},
 				},
 				"required":             []string{"episode_id"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "madeleine_history",
+			Description: "List eligible Madeleine Episodes chronologically (newest first) with their L1 summaries, optionally scoped to a specific file path. Use offset to browse older episodes beyond the top-5 injected on read.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path": map[string]any{
+						"type":        "string",
+						"description": "Optional absolute or repository-relative file path. Omit to list episodes across the whole repository.",
+					},
+					"repository_root": map[string]any{
+						"type":        "string",
+						"description": "Optional Git repository root (defaults to the server working directory when path is omitted or relative).",
+					},
+					"offset": map[string]any{
+						"type":        "integer",
+						"minimum":     0,
+						"description": "Optional non-negative episode offset for chronological pagination.",
+					},
+				},
 				"additionalProperties": false,
 			},
 		},

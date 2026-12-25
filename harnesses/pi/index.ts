@@ -2,12 +2,15 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { registerCommands } from "./commands.ts";
 import { registerEpisodeTool } from "./episode-tool.ts";
+import { registerHistoryTool } from "./history-tool.ts";
 import { MadeleineLifecycle, type LifecycleClient } from "./lifecycle.ts";
 import {
   AdapterError,
   binaryInstallMessage,
   type DoctorCheck,
+  type HistoryEpisodesRequest,
   type RenderedEpisode,
+  type RenderedHistoryResult,
   type RenderedSearchResult,
   type RenderedTranscript,
   RPCClient,
@@ -27,6 +30,7 @@ export interface MadeleineClient extends LifecycleClient {
     options?: { query?: string; offset?: number },
     signal?: AbortSignal,
   ): Promise<RenderedTranscript>;
+  historyEpisodes(request: HistoryEpisodesRequest, signal?: AbortSignal): Promise<RenderedHistoryResult>;
   searchEpisodes(request: SearchEpisodesRequest, signal?: AbortSignal): Promise<RenderedSearchResult>;
 }
 
@@ -87,6 +91,7 @@ export function registerMadeleine(
   lifecycle.register(pi);
   registerEpisodeTool(pi, client, () => enabled);
   registerTranscriptTool(pi, client, () => enabled);
+  registerHistoryTool(pi, client, workspace, () => enabled, () => lifecycle.currentExternalID());
   registerSearchTool(pi, client, workspace, () => enabled, () => lifecycle.currentExternalID());
   registerCommands(pi, client);
   return lifecycle;
