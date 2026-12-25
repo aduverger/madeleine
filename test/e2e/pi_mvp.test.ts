@@ -402,6 +402,16 @@ describe("Pi adapter v0.2 with real Madeleine Go binary", () => {
       });
       expect(searchTool.content[0].text).toContain(episodeID);
 
+      // Repo-wide madeleine_search (path omitted) matches synthesized L2 summary text!
+      const repoSearchTool = await runtime.tool("madeleine_search", {
+        repository_root: "repo-a",
+        query: "cascading retries",
+      });
+      expect(repoSearchTool.content[0].text).toContain('scope="repo"');
+      expect(repoSearchTool.content[0].text).toContain(episodeID);
+      expect(repoSearchTool.content[0].text).toContain("summary [match]:");
+      expect(repoSearchTool.content[0].text).toContain("cascading retries");
+
       await runtime.shutdown();
     } finally {
       await rm(root, { recursive: true, force: true });

@@ -72,8 +72,8 @@ type transcriptResponse struct {
 	Rendered   string              `json:"rendered"`
 }
 
-type searchPathResponse struct {
-	Path     string `json:"path"`
+type searchEpisodesResponse struct {
+	Path     string `json:"path,omitempty"`
 	Query    string `json:"query"`
 	HitCount int    `json:"hit_count"`
 	Rendered string `json:"rendered"`
@@ -89,7 +89,7 @@ var methodHandlers = map[string]methodHandler{
 	"context.for_path":        contextForPath,
 	"episode.get":             getEpisode,
 	"transcript.get":          getTranscript,
-	"path.search":             searchPath,
+	"episode.search":          searchEpisodes,
 }
 
 func observeTurn(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
@@ -232,16 +232,16 @@ func getTranscript(ctx context.Context, service *madeleine.Service, params json.
 	}, nil
 }
 
-func searchPath(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
-	var request madeleine.SearchPathRequest
+func searchEpisodes(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
+	var request madeleine.SearchRequest
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	result, err := service.SearchPath(ctx, request)
+	result, err := service.SearchEpisodes(ctx, request)
 	if err != nil {
 		return nil, err
 	}
-	return searchPathResponse{
+	return searchEpisodesResponse{
 		Path:     result.Path,
 		Query:    result.Query,
 		HitCount: len(result.Hits),

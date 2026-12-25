@@ -143,9 +143,9 @@ type TranscriptRequest struct {
 	Offset    int       `json:"offset,omitempty"`
 }
 
-type SearchPathRequest struct {
+type SearchRequest struct {
 	RepositoryRoot  string           `json:"repository_root,omitempty"`
-	Path            string           `json:"path"`
+	Path            string           `json:"path,omitempty"`
 	Query           string           `json:"query"`
 	ConversationKey *ConversationKey `json:"conversation_key,omitempty"`
 }
@@ -211,18 +211,20 @@ type TranscriptView struct {
 }
 
 type SearchHit struct {
-	EpisodeID EpisodeID         `json:"episode_id"`
-	EndedAt   time.Time         `json:"ended_at"`
-	Harness   Harness           `json:"harness"`
-	Scope     VisibilityScope   `json:"scope"`
-	L1        string            `json:"l1"`
-	Entries   []TranscriptEntry `json:"entries"`
+	EpisodeID      EpisodeID         `json:"episode_id"`
+	EndedAt        time.Time         `json:"ended_at"`
+	Harness        Harness           `json:"harness"`
+	Scope          VisibilityScope   `json:"scope"`
+	L1             string            `json:"l1"`
+	SummarySnippet string            `json:"summary_snippet,omitempty"`
+	Entries        []TranscriptEntry `json:"entries,omitempty"`
 }
 
-type SearchPathResult struct {
-	Path  string      `json:"path"`
-	Query string      `json:"query"`
-	Hits  []SearchHit `json:"hits"`
+type SearchResult struct {
+	RepositoryLabel string      `json:"repository_label,omitempty"`
+	Path            string      `json:"path,omitempty"`
+	Query           string      `json:"query"`
+	Hits            []SearchHit `json:"hits"`
 }
 
 type StatusSummary struct {

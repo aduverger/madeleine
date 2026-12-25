@@ -1,8 +1,8 @@
 import { AdapterError, RPCClient } from "./rpc.ts";
 import { createFakeMadeleine, healthyDoctorResult } from "./test-helper.ts";
 
-describe("RPCClient (protocol v4)", () => {
-  it("invokes doctor, status, and v4 RPC methods with protocol_version 4", async () => {
+describe("RPCClient (protocol v5)", () => {
+  it("invokes doctor, status, and v5 RPC methods with protocol_version 5", async () => {
     const fake = await createFakeMadeleine({
       doctor: { result: healthyDoctorResult() },
       status: {
@@ -45,7 +45,7 @@ describe("RPCClient (protocol v4)", () => {
       expect(context.rendered).toContain("<madeleine-context");
 
       const requests = await fake.requests();
-      expect((requests[2]?.request as { protocol_version: number }).protocol_version).toBe(4);
+      expect((requests[2]?.request as { protocol_version: number }).protocol_version).toBe(5);
     } finally {
       await fake.cleanup();
     }
@@ -54,10 +54,10 @@ describe("RPCClient (protocol v4)", () => {
   it("rejects incompatible protocol version, remote errors, timeouts, and oversized output", async () => {
     const fake = await createFakeMadeleine({
       methods: {
-        "episode.get": { protocolVersion: 3, result: {} },
+        "episode.get": { protocolVersion: 4, result: {} },
         "transcript.get": { error: { code: "not_found", message: "missing" } },
         "repository.reconcile": { delayMs: 500, result: { checked: 0, landed: 0 } },
-        "path.search": { stdoutBytes: 2048 },
+        "episode.search": { stdoutBytes: 2048 },
       },
     });
     try {
@@ -72,7 +72,7 @@ describe("RPCClient (protocol v4)", () => {
         kind: "remote",
         code: "not_found",
       });
-      await expect(client.searchPath({ path: "/repo/a.ts", query: "q" })).rejects.toMatchObject({
+      await expect(client.searchEpisodes({ path: "/repo/a.ts", query: "q" })).rejects.toMatchObject({
         kind: "oversized_output",
       });
 

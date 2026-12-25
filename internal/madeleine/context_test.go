@@ -176,8 +176,8 @@ func TestThreeTierVisibilityAntiEchoAndPendingFallback(t *testing.T) {
 		t.Fatalf("published L1 = %q", ctxPublished.Episodes[0].L1)
 	}
 
-	// SearchPath works on Tier 2 and finds matching turns + +/-1 neighbors (and also matches auto-appended commit entry).
-	searchRes, err := service.SearchPath(ctx, SearchPathRequest{
+	// SearchEpisodes works on Tier 2 and finds matching turns + +/-1 neighbors (and also matches auto-appended commit entry).
+	searchRes, err := service.SearchEpisodes(ctx, SearchRequest{
 		RepositoryRoot:  repo,
 		Path:            "app.go",
 		Query:           "bursty webhooks",
@@ -187,7 +187,7 @@ func TestThreeTierVisibilityAntiEchoAndPendingFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(searchRes.Hits) != 1 || searchRes.Hits[0].EpisodeID != epTier2.Episode.ID || len(searchRes.Hits[0].Entries) != 3 {
-		t.Fatalf("SearchPath Tier 2 = %#v", searchRes)
+		t.Fatalf("SearchEpisodes Tier 2 = %#v", searchRes)
 	}
 
 	// Switching to main hides unlanded branch episodes.
@@ -317,8 +317,8 @@ func TestContextForPathCapsAtFiveNewestWhileSearchPathFindsOlderLandedEpisode(t 
 		t.Fatalf("expected 0 episodes when top 5 excluded, got %#v", excluded.Episodes)
 	}
 
-	// SearchPath searches ALL eligible episodes, finding oldest episode 0 beyond the top-5 L1 cap.
-	search, err := service.SearchPath(ctx, SearchPathRequest{
+	// SearchEpisodes searches ALL eligible episodes, finding oldest episode 0 beyond the top-5 L1 cap.
+	search, err := service.SearchEpisodes(ctx, SearchRequest{
 		RepositoryRoot: repo,
 		Path:           "hot.go",
 		Query:          "historic-quirk-token",
@@ -327,6 +327,94 @@ func TestContextForPathCapsAtFiveNewestWhileSearchPathFindsOlderLandedEpisode(t 
 		t.Fatal(err)
 	}
 	if len(search.Hits) != 1 || search.Hits[0].EpisodeID != ids[0] {
-		t.Fatalf("SearchPath hits = %#v, want oldest episode %s", search.Hits, ids[0])
+		t.Fatalf("SearchEpisodes hits = %#v, want oldest episode %s", search.Hits, ids[0])
+	}
+}
+
+func TestSearchEpisodesRepoWideMatchesSummariesAndRespectsBranchVisibility(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	repo := newTestGitRepository(t, "https://github.com/acme/repo-wide.git")
+	writeRepoFile(t, repo, "base.go", "package base\n")
+	baseSHA := commitRepo(t, repo, "base", "2026-01-01T00:00:00Z")
+	setOriginHead(t, repo, "main", baseSHA)
+
+	service, err := Open(ctx, Options{Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	// Landed episode on file a.go with synthesized rationale ONLY in L2.
+	writeRepoFile(t, repo, "a.go", "package a\n")
+	landedSHA := commitRepo(t, repo, "feat: add a", "2026-01-02T01:00:00Z")
+	epLanded, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: ConversationKey{Harness: HarnessAGY, ExternalID: "c1"},
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "b1",
+			Entries:        sampleEntries("Added module a."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "a.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.PublishEpisodeSummary(
+		ctx,
+		epLanded.Episode.ID,
+		"Added module a.",
+		"Chose idempotency-envelope-strategy to avoid duplicate billing.",
+	); err != nil {
+		t.Fatal(err)
+	}
+	setOriginHead(t, repo, "main", landedSHA)
+	if _, err := service.ReconcileRepository(ctx, repo, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unlanded episode on abandoned feature branch touching b.go mentioning the same term.
+	git(t, repo, "checkout", "-b", "feat/abandoned")
+	writeRepoFile(t, repo, "b.go", "package b\n")
+	_ = commitRepo(t, repo, "feat: abandoned", "2026-01-02T02:00:00Z")
+	epAbandoned, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: ConversationKey{Harness: HarnessAGY, ExternalID: "c2"},
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: landedSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "b2",
+			Entries:        sampleEntries("Trying idempotency-envelope-strategy on abandoned branch."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "b.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// While on feat/abandoned, repo-wide search (Path == "") finds BOTH landed and active-branch episodes.
+	onBranch, err := service.SearchEpisodes(ctx, SearchRequest{
+		RepositoryRoot: repo,
+		Query:          "idempotency-envelope-strategy",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if onBranch.Path != "" || onBranch.RepositoryLabel != "github.com/acme/repo-wide" || len(onBranch.Hits) != 2 {
+		t.Fatalf("repo-wide on branch = %#v, want 2 hits and repo label", onBranch)
+	}
+
+	// Switching back to main hides the unlanded branch episode; only the L2 summary hit remains.
+	git(t, repo, "checkout", "main")
+	onMain, err := service.SearchEpisodes(ctx, SearchRequest{
+		RepositoryRoot: repo,
+		Query:          "idempotency-envelope-strategy",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(onMain.Hits) != 1 || onMain.Hits[0].EpisodeID != epLanded.Episode.ID ||
+		onMain.Hits[0].SummarySnippet == "" || len(onMain.Hits[0].Entries) != 0 {
+		t.Fatalf("repo-wide on main = %#v, want only landed summary hit %s (not abandoned %s)",
+			onMain.Hits, epLanded.Episode.ID, epAbandoned.Episode.ID)
 	}
 }

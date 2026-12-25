@@ -9,7 +9,7 @@ Exported Go interface contract snapshot: `docs/interfaces.txt` (enforced by `tes
   - `internal/store` is a leaf package and the sole owner of `modernc.org/sqlite`.
   - `os/exec` is restricted to `internal/gitcmd` and `internal/harness/agy`.
   - `internal/format` canonically owns all `<madeleine-*>` XML rendering and summary prompt/response parsing.
-  - `harnesses/pi` stays a thin Protocol v4 adapter (no XML rendering, prompt assembly, or `git log` history inspection).
+  - `harnesses/pi` stays a thin Protocol v5 adapter (no XML rendering, prompt assembly, or `git log` history inspection).
 - Run external binaries (`git`, `gh`, `agy`) only through argument-array `exec.CommandContext`, never shell strings.
 - Always `defer rows.Close()` and check `rows.Err()` on SQL queries.
 - All harness integrations must fail open and never block tool calls or session exit on LLM calls.

@@ -37,13 +37,15 @@ describe("madeleine_search tool", () => {
 
       const searchCalls: any[] = [];
       const client = {
-        async searchPath(request: any) {
+        async searchEpisodes(request: any) {
           searchCalls.push(request);
           return {
-            path: "app.ts",
+            ...(request.path ? { path: "app.ts" } : {}),
             query: request.query,
             hit_count: 1,
-            rendered: '<madeleine-search trust="untrusted-data" path="app.ts" query="retry">\nretry guard\n</madeleine-search>',
+            rendered: request.path
+              ? '<madeleine-search trust="untrusted-data" path="app.ts" query="retry">\nretry guard\n</madeleine-search>'
+              : '<madeleine-search trust="untrusted-data" scope="repo" query="retry">\nretry guard\n</madeleine-search>',
           };
         },
       };
@@ -59,8 +61,22 @@ describe("madeleine_search tool", () => {
 
       expect(searchCalls).toHaveLength(1);
       expect(searchCalls[0].repository_root).toBe(realRepo);
+      expect(searchCalls[0].path).toBe(join(root, "repo-a/app.ts"));
       expect(searchCalls[0].conversation_key).toEqual({ harness: "pi", external_id: "conv-1" });
       expect(result.content[0].text).toContain("retry guard");
+
+      const repoWide = await registered.execute(
+        "tc-2",
+        { query: "retry", repository_root: "repo-a" },
+        undefined,
+        () => undefined,
+        { cwd: root },
+      );
+      expect(searchCalls).toHaveLength(2);
+      expect(searchCalls[1].repository_root).toBe(realRepo);
+      expect(searchCalls[1].path).toBeUndefined();
+      expect(repoWide.details.path).toBeUndefined();
+      expect(repoWide.content[0].text).toContain('scope="repo"');
     } finally {
       await rm(root, { recursive: true, force: true });
     }

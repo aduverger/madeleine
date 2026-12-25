@@ -62,7 +62,7 @@ func TestRunExitStatusesAndStreams(t *testing.T) {
 		},
 		{
 			name: "operation error", args: []string{"rpc", "episode.get"},
-			input:      `{"protocol_version":4,"params":{"episode_id":"missing"}}`,
+			input:      `{"protocol_version":5,"params":{"episode_id":"missing"}}`,
 			wantStatus: exitOperationFailure, wantStdout: `"code":"not_found"`,
 		},
 		{
@@ -71,7 +71,7 @@ func TestRunExitStatusesAndStreams(t *testing.T) {
 		},
 		{
 			name: "status json", args: []string{"status", "--json"}, wantStatus: exitSuccess,
-			wantStdout: `"protocol_version":4,"ok":true`,
+			wantStdout: `"protocol_version":5,"ok":true`,
 		},
 		{
 			name: "mcp initialize", args: []string{"mcp"},
@@ -135,7 +135,7 @@ func TestConcurrentCLIProcessesShareHome(t *testing.T) {
 	repository := initializeCLIRepository(t, filepath.Join(t.TempDir(), "repository with spaces"))
 	home := filepath.Join(t.TempDir(), "home with spaces")
 	request, err := json.Marshal(map[string]any{
-		"protocol_version": 4,
+		"protocol_version": 5,
 		"params": map[string]any{
 			"repository_root": repository,
 			"path":            "initial file.txt",
@@ -189,7 +189,7 @@ func TestCLIReadOnlyHome(t *testing.T) {
 		t.Skip("permissions do not make the test directory read-only")
 	}
 
-	request := []byte(`{"protocol_version":4,"params":{"episode_id":"missing"}}`)
+	request := []byte(`{"protocol_version":5,"params":{"episode_id":"missing"}}`)
 	stdout, stderr, status := runCLI(home, request, "rpc", "episode.get")
 	if status != exitOperationFailure || stderr != "" {
 		t.Fatalf("status = %d, stdout = %q, stderr = %q", status, stdout, stderr)
@@ -215,7 +215,7 @@ func TestCLIDoctorHumanAndJSON(t *testing.T) {
 	if status != exitSuccess || stderr != "" {
 		t.Fatalf("JSON doctor workspace mode: status = %d, stdout = %q, stderr = %q", status, stdout, stderr)
 	}
-	if !strings.Contains(stdout, `"protocol_version":4,"ok":true`) ||
+	if !strings.Contains(stdout, `"protocol_version":5,"ok":true`) ||
 		!strings.Contains(stdout, `"name":"repository","ok":true`) {
 		t.Fatalf("JSON doctor stdout = %q", stdout)
 	}

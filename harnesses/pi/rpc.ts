@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 
 import type { TranscriptEntryInput } from "./transcript.ts";
 
-const protocolVersion = 4;
+const protocolVersion = 5;
 const defaultTimeoutMs = 5_000;
 const defaultBackgroundTimeoutMs = 30_000;
 const defaultMaxOutputBytes = 16 * 1024 * 1024;
@@ -129,15 +129,15 @@ export interface RenderedTranscript {
   rendered: string;
 }
 
-export interface SearchPathRequest {
+export interface SearchEpisodesRequest {
   repository_root?: string;
-  path: string;
+  path?: string;
   query: string;
   conversation_key?: ConversationKey;
 }
 
 export interface RenderedSearchResult {
-  path: string;
+  path?: string;
   query: string;
   hit_count: number;
   rendered: string;
@@ -283,8 +283,8 @@ export class RPCClient {
     );
   }
 
-  async searchPath(request: SearchPathRequest, signal?: AbortSignal): Promise<RenderedSearchResult> {
-    return this.call("path.search", request, validateRenderedSearchResult, signal);
+  async searchEpisodes(request: SearchEpisodesRequest, signal?: AbortSignal): Promise<RenderedSearchResult> {
+    return this.call("episode.search", request, validateRenderedSearchResult, signal);
   }
 
   private async call<T>(
@@ -549,7 +549,7 @@ function validateRenderedTranscript(value: unknown): RenderedTranscript {
 function validateRenderedSearchResult(value: unknown): RenderedSearchResult {
   if (
     !isObject(value) ||
-    typeof value.path !== "string" ||
+    (value.path !== undefined && typeof value.path !== "string") ||
     typeof value.query !== "string" ||
     typeof value.hit_count !== "number" ||
     typeof value.rendered !== "string"
@@ -557,7 +557,7 @@ function validateRenderedSearchResult(value: unknown): RenderedSearchResult {
     throw invalidResult();
   }
   return {
-    path: value.path,
+    ...(value.path !== undefined ? { path: value.path } : {}),
     query: value.query,
     hit_count: value.hit_count,
     rendered: value.rendered,

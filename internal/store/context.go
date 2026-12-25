@@ -24,6 +24,24 @@ func (db *DB) UnlandedCandidatesForPath(
 	return db.queryPathEpisodes(ctx, repositoryID, path, excludeConversationID, excludeCompactionEpoch, false, 0)
 }
 
+func (db *DB) LandedEpisodesForRepo(
+	ctx context.Context,
+	repositoryID string,
+	excludeConversationID string,
+	excludeCompactionEpoch int,
+) ([]PathEpisodeCandidate, error) {
+	return db.queryRepoEpisodes(ctx, repositoryID, excludeConversationID, excludeCompactionEpoch, true)
+}
+
+func (db *DB) UnlandedCandidatesForRepo(
+	ctx context.Context,
+	repositoryID string,
+	excludeConversationID string,
+	excludeCompactionEpoch int,
+) ([]PathEpisodeCandidate, error) {
+	return db.queryRepoEpisodes(ctx, repositoryID, excludeConversationID, excludeCompactionEpoch, false)
+}
+
 func (db *DB) queryPathEpisodes(
 	ctx context.Context,
 	repositoryID, path string,
@@ -55,6 +73,38 @@ func (db *DB) queryPathEpisodes(
 		query += " LIMIT ?"
 		args = append(args, limit)
 	}
+	return queryPathCandidates(ctx, db.db, landed, query, args...)
+}
+
+func (db *DB) queryRepoEpisodes(
+	ctx context.Context,
+	repositoryID string,
+	excludeConversationID string,
+	excludeCompactionEpoch int,
+	landed bool,
+) ([]PathEpisodeCandidate, error) {
+	landedFlag := 0
+	if landed {
+		landedFlag = 1
+	}
+	args := []any{repositoryID, landedFlag}
+	whereClause := ""
+	if excludeConversationID != "" {
+		whereClause = " WHERE NOT (e.conversation_id = ? AND e.compaction_epoch = ?)"
+		args = append(args, excludeConversationID, excludeCompactionEpoch)
+	}
+
+	query := `
+		SELECT e.id, e.conversation_id, e.compaction_epoch, c.harness,
+		       e.summary_status, e.l1, e.ended_at
+		FROM (
+			SELECT DISTINCT episode_id
+			FROM episode_files
+			WHERE repository_id = ? AND landed = ?
+		) f
+		JOIN episodes e ON e.id = f.episode_id
+		JOIN conversations c ON c.id = e.conversation_id` + whereClause + `
+		ORDER BY e.ended_at DESC, e.id DESC`
 	return queryPathCandidates(ctx, db.db, landed, query, args...)
 }
 
