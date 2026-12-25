@@ -67,6 +67,10 @@ func (s *Service) ReconcileRepository(ctx context.Context, repositoryRoot string
 
 	checked := 0
 	landed := 0
+	var (
+		landedSHAs     []string
+		seenLandedSHAs = make(map[string]bool)
+	)
 	now := nowUTC()
 
 	for _, commit := range commits {
@@ -98,10 +102,23 @@ func (s *Service) ReconcileRepository(ctx context.Context, repositoryRoot string
 				return ReconcileResult{}, wrapError("reconcile repository", repositoryRoot, err)
 			}
 			landed++
+			if !seenLandedSHAs[landedSHA] {
+				seenLandedSHAs[landedSHA] = true
+				landedSHAs = append(landedSHAs, landedSHA)
+			}
 			continue
 		}
 
 		if err := s.markCommitChecked(ctx, commit.ID, now); err != nil {
+			return ReconcileResult{}, wrapError("reconcile repository", repositoryRoot, err)
+		}
+	}
+
+	for _, landedSHA := range landedSHAs {
+		if err := s.database.WithTransaction(ctx, func(transaction *store.Tx) error {
+			_, foldErr := transaction.FoldLandedEpisodes(ctx, repo.id, landedSHA)
+			return foldErr
+		}); err != nil {
 			return ReconcileResult{}, wrapError("reconcile repository", repositoryRoot, err)
 		}
 	}

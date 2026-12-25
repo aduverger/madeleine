@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -254,6 +255,188 @@ func (tx *Tx) MarkCommitLanded(
 		WHERE episode_id = ? AND repository_id = ? AND path IN (` + placeholders(len(changedPaths)) + `)`
 	_, err := tx.tx.ExecContext(ctx, query, args...)
 	return err
+}
+
+func (tx *Tx) FoldLandedEpisodes(ctx context.Context, repositoryID, landedSHA string) (bool, error) {
+	episodes, err := listEpisodesByLandedSHA(ctx, tx.tx, repositoryID, landedSHA)
+	if err != nil || len(episodes) <= 1 {
+		return false, err
+	}
+
+	survivor := episodes[0]
+	minStartedAt := episodes[0].StartedAt
+	maxEndedAt := episodes[0].EndedAt
+	var (
+		fallbackL1 string
+		priorL2s   []string
+	)
+	episodeIDs := make([]string, len(episodes))
+	for i, ep := range episodes {
+		episodeIDs[i] = ep.ID
+		if ep.StartedAt.Before(minStartedAt) {
+			minStartedAt = ep.StartedAt
+		}
+		if ep.EndedAt.After(maxEndedAt) {
+			maxEndedAt = ep.EndedAt
+		}
+		if ep.EndedAt.After(survivor.EndedAt) || (ep.EndedAt.Equal(survivor.EndedAt) && ep.ID > survivor.ID) {
+			survivor = ep
+		}
+		if fallbackL1 == "" && ep.L1 != nil {
+			if trimmed := strings.TrimSpace(*ep.L1); trimmed != "" {
+				fallbackL1 = trimmed
+			}
+		}
+		if ep.L2 != nil {
+			if trimmed := strings.TrimSpace(*ep.L2); trimmed != "" {
+				priorL2s = append(priorL2s, trimmed)
+			}
+		}
+	}
+
+	entriesByEpisode, err := loadEpisodeEntriesBatch(ctx, tx.tx, episodeIDs)
+	if err != nil {
+		return false, err
+	}
+	var mergedEntries []EpisodeEntryRecord
+	for _, ep := range episodes {
+		mergedEntries = append(mergedEntries, entriesByEpisode[ep.ID]...)
+	}
+
+	if _, err := tx.tx.ExecContext(ctx,
+		"DELETE FROM episode_entries WHERE episode_id = ?",
+		survivor.ID,
+	); err != nil {
+		return false, err
+	}
+	for pos, entry := range mergedEntries {
+		metaJSON := entry.MetaJSON
+		if metaJSON == "" {
+			metaJSON = "{}"
+		}
+		if _, err := tx.tx.ExecContext(ctx, `
+			INSERT INTO episode_entries(episode_id, position, kind, text, meta_json)
+			VALUES (?, ?, ?, ?, ?)`,
+			survivor.ID, pos, entry.Kind, entry.Text, metaJSON,
+		); err != nil {
+			return false, err
+		}
+	}
+
+	for _, ep := range episodes {
+		if ep.ID == survivor.ID {
+			continue
+		}
+		if _, err := tx.tx.ExecContext(ctx, `
+			UPDATE episode_files
+			SET landed = 1
+			WHERE episode_id = ?
+			  AND EXISTS (
+				SELECT 1 FROM episode_files a
+				WHERE a.episode_id = ?
+				  AND a.repository_id = episode_files.repository_id
+				  AND a.path = episode_files.path
+				  AND a.landed = 1
+			  )`,
+			survivor.ID, ep.ID,
+		); err != nil {
+			return false, err
+		}
+		if _, err := tx.tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO episode_files(episode_id, repository_id, path, landed)
+			SELECT ?, repository_id, path, landed
+			FROM episode_files
+			WHERE episode_id = ?`,
+			survivor.ID, ep.ID,
+		); err != nil {
+			return false, err
+		}
+		if _, err := tx.tx.ExecContext(ctx, `
+			UPDATE episode_commits
+			SET landed_sha = COALESCE(
+					landed_sha,
+					(SELECT a.landed_sha FROM episode_commits a
+					 WHERE a.episode_id = ? AND a.repository_id = episode_commits.repository_id AND a.original_sha = episode_commits.original_sha)
+				),
+			    last_checked_at = COALESCE(
+					last_checked_at,
+					(SELECT a.last_checked_at FROM episode_commits a
+					 WHERE a.episode_id = ? AND a.repository_id = episode_commits.repository_id AND a.original_sha = episode_commits.original_sha)
+				)
+			WHERE episode_id = ? AND landed_sha IS NULL`,
+			ep.ID, ep.ID, survivor.ID,
+		); err != nil {
+			return false, err
+		}
+		if _, err := tx.tx.ExecContext(ctx, `
+			UPDATE OR IGNORE episode_commits
+			SET episode_id = ?
+			WHERE episode_id = ?`,
+			survivor.ID, ep.ID,
+		); err != nil {
+			return false, err
+		}
+		if _, err := tx.tx.ExecContext(ctx,
+			"DELETE FROM episode_commits WHERE episode_id = ?",
+			ep.ID,
+		); err != nil {
+			return false, err
+		}
+		if _, err := tx.tx.ExecContext(ctx,
+			"DELETE FROM episodes WHERE id = ?",
+			ep.ID,
+		); err != nil {
+			return false, err
+		}
+	}
+
+	var l1Ptr *string
+	if fallbackL1 != "" {
+		l1Ptr = &fallbackL1
+	}
+	var l2Ptr *string
+	if len(priorL2s) > 0 {
+		combined := strings.Join(priorL2s, "\n\n---\n\n")
+		l2Ptr = &combined
+	}
+
+	if _, err := tx.tx.ExecContext(ctx, `
+		UPDATE episodes
+		SET started_at = ?, ended_at = ?, summary_status = 'pending',
+		    l1 = ?, l2 = ?, published_at = NULL
+		WHERE id = ?`,
+		timestamp(minStartedAt), timestamp(maxEndedAt),
+		nullableString(l1Ptr), nullableString(l2Ptr), survivor.ID,
+	); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func listEpisodesByLandedSHA(ctx context.Context, q querier, repositoryID, landedSHA string) ([]EpisodeRecord, error) {
+	rows, err := q.QueryContext(ctx,
+		selectEpisodeQuery+`
+		WHERE EXISTS (
+			SELECT 1 FROM episode_commits ec
+			WHERE ec.episode_id = e.id AND ec.repository_id = ? AND ec.landed_sha = ?
+		)
+		ORDER BY e.started_at ASC, e.ended_at ASC, e.id ASC`,
+		repositoryID, landedSHA,
+	)
+	if err != nil {
+		return nil, wrapSQLiteError(err)
+	}
+	defer rows.Close()
+
+	var episodes []EpisodeRecord
+	for rows.Next() {
+		record, err := scanEpisodeRow(rows)
+		if err != nil {
+			return nil, wrapSQLiteError(err)
+		}
+		episodes = append(episodes, record)
+	}
+	return episodes, wrapSQLiteError(rows.Err())
 }
 
 func (tx *Tx) PublishEpisodeSummary(

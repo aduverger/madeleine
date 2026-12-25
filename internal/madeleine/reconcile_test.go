@@ -668,3 +668,212 @@ func TestObserveTurnLinksTier1EpisodeOnDefaultBranchAfterCommitAndPush(t *testin
 		t.Fatalf("ContextForPath after landing = %#v", ctxMain.Episodes)
 	}
 }
+
+func TestReconcileFoldsSquashedPREpisodesAndKeepsNonSquashedCommitsSeparate(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestGitRepository(t, "https://github.com/acme/fold-pr.git")
+	writeRepoFile(t, repo, "base.go", "package base\n")
+	baseSHA := commitRepo(t, repo, "base", "2026-01-01T10:00:00Z")
+	setOriginHead(t, repo, "main", baseSHA)
+
+	service, err := Open(ctx, Options{Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	conv := ConversationKey{Harness: HarnessAGY, ExternalID: "conv-ship"}
+
+	// PR A: 3 commits on a feature branch (feat + simplify + test) that will be squash-merged into 1 commit.
+	git(t, repo, "checkout", "-b", "feat/squashed-pr")
+	writeRepoFile(t, repo, "feature.go", "package base\nfunc V() int { return 1 }\n")
+	writeRepoFile(t, repo, "temp.go", "package base\n")
+	sha1 := commitRepo(t, repo, "feat: add feature", "2026-01-02T10:00:00Z")
+	ep1, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: conv,
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: baseSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "step:10",
+			StartedAt:      time.Date(2026, 1, 2, 9, 50, 0, 0, time.UTC),
+			EndedAt:        time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC),
+			Entries:        sampleEntries("Added feature for primary-feature-reason."),
+			Files: []EpisodeFileInput{
+				{RepositoryRoot: repo, Path: "feature.go"},
+				{RepositoryRoot: repo, Path: "temp.go"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.PublishEpisodeSummary(ctx, ep1.Episode.ID, "Added feature for primary reason.", "L2_FEAT: primary-feature-reason."); err != nil {
+		t.Fatal(err)
+	}
+
+	writeRepoFile(t, repo, "feature.go", "package base\nfunc V() int { return 2 }\n")
+	if err := os.Remove(filepath.Join(repo, "temp.go")); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "-A")
+	git(t, repo, "commit", "-m", "refactor: simplify feature", "--date", "2026-01-02T11:00:00Z")
+	sha2 := gitOutput(t, repo, "rev-parse", "HEAD")
+	ep2, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: conv,
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: sha1}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "step:20",
+			StartedAt:      time.Date(2026, 1, 2, 10, 50, 0, 0, time.UTC),
+			EndedAt:        time.Date(2026, 1, 2, 11, 0, 0, 0, time.UTC),
+			Entries:        sampleEntries("Simplified feature and removed temp.go."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "feature.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.PublishEpisodeSummary(ctx, ep2.Episode.ID, "Simplified feature.", "L2_SIMPLIFY: removed temp helper."); err != nil {
+		t.Fatal(err)
+	}
+
+	writeRepoFile(t, repo, "feature_test.go", "package base\n")
+	sha3 := commitRepo(t, repo, "test: add feature test", "2026-01-02T12:00:00Z")
+	ep3, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: conv,
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: sha2}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "step:30",
+			StartedAt:      time.Date(2026, 1, 2, 11, 50, 0, 0, time.UTC),
+			EndedAt:        time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC),
+			Entries:        sampleEntries("Added feature test coverage."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "feature_test.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.PublishEpisodeSummary(ctx, ep3.Episode.ID, "Added feature tests.", "L2_TEST: verified edge cases."); err != nil {
+		t.Fatal(err)
+	}
+
+	// Squash-merge PR A onto main (only feature.go and feature_test.go survive, not temp.go).
+	git(t, repo, "checkout", "main")
+	writeRepoFile(t, repo, "feature.go", "package base\nfunc V() int { return 2 }\n")
+	writeRepoFile(t, repo, "feature_test.go", "package base\n")
+	squashSHA := commitRepo(t, repo, "feat: add feature (#43)", "2026-01-03T10:00:00Z")
+
+	// PR B: 2 non-squashed commits landed directly on main (distinct landed SHAs -> must stay 2 separate Episodes).
+	writeRepoFile(t, repo, "nonsquash.go", "package base\nconst A = 1\n")
+	ns1 := commitRepo(t, repo, "feat: non-squash 1", "2026-01-03T11:00:00Z")
+	epNS1, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: ConversationKey{Harness: HarnessAGY, ExternalID: "conv-ns"},
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: squashSHA}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "ns:1",
+			StartedAt:      time.Date(2026, 1, 3, 10, 50, 0, 0, time.UTC),
+			EndedAt:        time.Date(2026, 1, 3, 11, 0, 0, 0, time.UTC),
+			Entries:        sampleEntries("Non-squash commit 1."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "nonsquash.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRepoFile(t, repo, "nonsquash.go", "package base\nconst A = 2\n")
+	ns2 := commitRepo(t, repo, "feat: non-squash 2", "2026-01-03T12:00:00Z")
+	epNS2, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+		ConversationKey: ConversationKey{Harness: HarnessAGY, ExternalID: "conv-ns"},
+		Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: ns1}},
+		Slice: &TurnSlice{
+			BoundaryCursor: "ns:2",
+			StartedAt:      time.Date(2026, 1, 3, 11, 50, 0, 0, time.UTC),
+			EndedAt:        time.Date(2026, 1, 3, 12, 0, 0, 0, time.UTC),
+			Entries:        sampleEntries("Non-squash commit 2."),
+			Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "nonsquash.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setOriginHead(t, repo, "main", ns2)
+
+	installFakeGH(t, fmt.Sprintf(`#!/bin/sh
+endpoint=""
+for arg in "$@"; do endpoint="$arg"; done
+case "$endpoint" in
+  "repos/acme/fold-pr/commits/%s/pulls"|"repos/acme/fold-pr/commits/%s/pulls"|"repos/acme/fold-pr/commits/%s/pulls")
+    printf '[{"number":43,"state":"closed","merged_at":"2026-01-03T10:00:00Z","merge_commit_sha":"%s","base":{"ref":"main"}}]'
+    ;;
+  *)
+    printf '[]'
+    ;;
+esac
+`, sha1, sha2, sha3, squashSHA))
+
+	rec, err := service.ReconcileRepository(ctx, repo, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Landed != 5 {
+		t.Fatalf("rec = %#v, want Landed=5", rec)
+	}
+
+	// PR A's 3 commits folded into 1 landed Episode (ep3 surviving with earliest L1 + all 3 L2s + both surviving files).
+	ctxFeature, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "feature.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctxTest, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "feature_test.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctxReverted, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "temp.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ctxFeature.Episodes) != 1 || ctxFeature.Episodes[0].EpisodeID != ep3.Episode.ID ||
+		ctxFeature.Episodes[0].L1 != "Added feature for primary reason." {
+		t.Fatalf("feature.go context = %#v, want 1 folded episode %s with feat L1", ctxFeature.Episodes, ep3.Episode.ID)
+	}
+	if len(ctxTest.Episodes) != 1 || ctxTest.Episodes[0].EpisodeID != ep3.Episode.ID {
+		t.Fatalf("feature_test.go context = %#v, want same folded episode %s", ctxTest.Episodes, ep3.Episode.ID)
+	}
+	if len(ctxReverted.Episodes) != 0 {
+		t.Fatalf("temp.go must stay unlanded, got %#v", ctxReverted.Episodes)
+	}
+
+	// Absorbed episode IDs are gone; survivor is pending re-summarization with all 3 prior L2s & all entries.
+	if _, err := service.GetEpisode(ctx, ep1.Episode.ID); err == nil {
+		t.Fatalf("absorbed episode %s should have been deleted", ep1.Episode.ID)
+	}
+	folded, err := service.GetEpisode(ctx, ep3.Episode.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if folded.SummaryStatus != SummaryStatusPending ||
+		folded.L2 != "L2_FEAT: primary-feature-reason.\n\n---\n\nL2_SIMPLIFY: removed temp helper.\n\n---\n\nL2_TEST: verified edge cases." ||
+		folded.EntryCount != 12 {
+		t.Fatalf("folded episode = %#v", folded)
+	}
+
+	// Resumed conversation keeps the latest boundary_cursor ("step:30").
+	boundaries, err := service.ListConversationBoundaries(ctx, conv)
+	if err != nil || len(boundaries) != 1 || boundaries[0] != "step:30" {
+		t.Fatalf("boundaries = %v (%v), want [step:30]", boundaries, err)
+	}
+
+	// Unified re-summarization publishes cleanly.
+	if _, err := service.PublishEpisodeSummary(ctx, ep3.Episode.ID, "Unified PR #43 L1.", "Unified PR #43 L2."); err != nil {
+		t.Fatal(err)
+	}
+
+	// PR B's 2 non-squashed commits remain 2 separate landed Episodes!
+	ctxNonSquash, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "nonsquash.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ctxNonSquash.Episodes) != 2 ||
+		ctxNonSquash.Episodes[0].EpisodeID != epNS2.Episode.ID ||
+		ctxNonSquash.Episodes[1].EpisodeID != epNS1.Episode.ID {
+		t.Fatalf("non-squashed episodes = %#v, want 2 separate episodes [%s, %s]", ctxNonSquash.Episodes, epNS2.Episode.ID, epNS1.Episode.ID)
+	}
+}
