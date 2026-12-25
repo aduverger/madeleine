@@ -106,7 +106,8 @@ func TestCLIQueryCommands(t *testing.T) {
 		}
 		if !strings.Contains(stdout.String(), `scope="repo"`) ||
 			!strings.Contains(stdout.String(), epID) ||
-			!strings.Contains(stdout.String(), "(matched in summary; use madeleine_episode for full L2 brief)") {
+			!strings.Contains(stdout.String(), "summary [match]:") ||
+			!strings.Contains(stdout.String(), "thundering-herd-rationale") {
 			t.Fatalf("repo search output = %q", stdout.String())
 		}
 
