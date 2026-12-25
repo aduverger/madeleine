@@ -3,10 +3,10 @@
 </p>
 
 <p align="center">
-  <strong>Historical context for coding agents, attached to the files they explore.</strong>
+  <strong>Historical context for agents, attached to the files they explore.</strong>
 </p>
 
-> A famous example of involuntary memory is when, in his book In Search of Lost Time, Marcel Proust is reminded of his childhood by the taste of a **madeleine** cake dunked in tea.
+> A famous example of involuntary memory is when, in his book In Search of Lost Time, Marcel Proust is reminded of his childhood by the taste of a madeleine cake dunked in tea.
 
 Madeleine is a local-first memory layer for coding agents. When an agent reads a
 file, Madeleine retrieves Episodes from earlier agent work that intentionally
