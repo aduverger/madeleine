@@ -7,7 +7,7 @@ Native Antigravity plugin for [Madeleine](https://github.com/aduverger/madeleine
 Install the `madeleine` binary on `PATH`:
 
 ```sh
-go install github.com/aduverger/madeleine/cmd/madeleine@main
+go install github.com/aduverger/madeleine/cmd/madeleine@latest
 madeleine doctor
 ```
 

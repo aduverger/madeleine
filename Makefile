@@ -1,5 +1,6 @@
 PACKAGE := @aduverger/pi-madeleine
 PI_PACKAGE_DIR := harnesses/pi
+AGY_PLUGIN_MANIFEST := harnesses/agy/plugin.json
 NPM_REGISTRY ?= https://registry.npmjs.org/
 NPM_TAG ?= latest
 
@@ -45,9 +46,10 @@ release:
 	@if git rev-parse -q --verify "refs/tags/v$(VERSION)" >/dev/null; then echo "Git tag v$(VERSION) already exists"; exit 1; fi
 	@if npm view "$(PACKAGE)@$(VERSION)" version --registry="$(NPM_REGISTRY)" >/dev/null 2>&1; then echo "$(PACKAGE)@$(VERSION) already exists"; exit 1; fi
 	@if test "$$(node -p "require('./$(PI_PACKAGE_DIR)/package.json').version")" != "$(VERSION)"; then cd $(PI_PACKAGE_DIR) && npm version "$(VERSION)" --no-git-tag-version; fi
+	@if test "$$(node -p "require('./$(AGY_PLUGIN_MANIFEST)').version")" != "$(VERSION)"; then node -e 'const fs = require("fs"); const p = process.argv[1]; const v = process.argv[2]; const m = JSON.parse(fs.readFileSync(p, "utf8")); m.version = v; fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");' "$(AGY_PLUGIN_MANIFEST)" "$(VERSION)"; fi
 	$(MAKE) check
 	$(MAKE) pack-check
-	@if ! git diff --quiet -- $(PI_PACKAGE_DIR)/package.json $(PI_PACKAGE_DIR)/package-lock.json; then git add $(PI_PACKAGE_DIR)/package.json $(PI_PACKAGE_DIR)/package-lock.json && git commit -m "Release $(VERSION)" && git push origin main; fi
+	@if ! git diff --quiet -- $(PI_PACKAGE_DIR)/package.json $(PI_PACKAGE_DIR)/package-lock.json $(AGY_PLUGIN_MANIFEST); then git add $(PI_PACKAGE_DIR)/package.json $(PI_PACKAGE_DIR)/package-lock.json $(AGY_PLUGIN_MANIFEST) && git commit -m "Release $(VERSION)" && git push origin main; fi
 	cd $(PI_PACKAGE_DIR) && npm publish --access public --tag "$(NPM_TAG)" --registry="$(NPM_REGISTRY)"
 	@attempt=0; until test "$$(npm view "$(PACKAGE)@$(VERSION)" version --registry="$(NPM_REGISTRY)" --prefer-online 2>/dev/null)" = "$(VERSION)"; do attempt=$$((attempt + 1)); test $$attempt -lt 61 || { echo "Published version was not visible in the registry after 10 minutes"; exit 1; }; sleep 10; done
 	git tag -a "v$(VERSION)" -m "v$(VERSION)"

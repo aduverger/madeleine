@@ -25,7 +25,7 @@ Install the Go binary first (requires `madeleine` on `PATH`, or `MADELEINE_BIN`
 for Pi):
 
 ```sh
-go install github.com/aduverger/madeleine/cmd/madeleine@main
+go install github.com/aduverger/madeleine/cmd/madeleine@latest
 madeleine doctor
 ```
 
