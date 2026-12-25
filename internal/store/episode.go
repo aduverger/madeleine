@@ -257,13 +257,13 @@ func (tx *Tx) MarkCommitLanded(
 	return err
 }
 
-func (tx *Tx) FoldLandedEpisodes(ctx context.Context, repositoryID, landedSHA string) (bool, error) {
+func (tx *Tx) FoldLandedEpisodes(ctx context.Context, repositoryID, landedSHA, newEpisodeID string) (bool, error) {
 	episodes, err := listEpisodesByLandedSHA(ctx, tx.tx, repositoryID, landedSHA)
 	if err != nil || len(episodes) <= 1 {
 		return false, err
 	}
 
-	survivor := episodes[0]
+	latest := episodes[0]
 	minStartedAt := episodes[0].StartedAt
 	maxEndedAt := episodes[0].EndedAt
 	var (
@@ -279,8 +279,8 @@ func (tx *Tx) FoldLandedEpisodes(ctx context.Context, repositoryID, landedSHA st
 		if ep.EndedAt.After(maxEndedAt) {
 			maxEndedAt = ep.EndedAt
 		}
-		if ep.EndedAt.After(survivor.EndedAt) || (ep.EndedAt.Equal(survivor.EndedAt) && ep.ID > survivor.ID) {
-			survivor = ep
+		if ep.EndedAt.After(latest.EndedAt) || (ep.EndedAt.Equal(latest.EndedAt) && ep.ID > latest.ID) {
+			latest = ep
 		}
 		if fallbackL1 == "" && ep.L1 != nil {
 			if trimmed := strings.TrimSpace(*ep.L1); trimmed != "" {
@@ -298,21 +298,29 @@ func (tx *Tx) FoldLandedEpisodes(ctx context.Context, repositoryID, landedSHA st
 	if err != nil {
 		return false, err
 	}
-	var mergedEntries []EpisodeEntryRecord
-	for _, ep := range episodes {
-		mergedEntries = append(mergedEntries, entriesByEpisode[ep.ID]...)
+	filesByEpisode, err := loadEpisodeFilesBatch(ctx, tx.tx, episodeIDs)
+	if err != nil {
+		return false, err
 	}
-	if err := replaceEpisodeEntries(ctx, tx.tx, survivor.ID, mergedEntries); err != nil {
+	commitsByEpisode, err := loadEpisodeCommitsBatch(ctx, tx.tx, episodeIDs)
+	if err != nil {
 		return false, err
 	}
 
-	for _, ep := range episodes {
-		if ep.ID == survivor.ID {
-			continue
-		}
-		if err := absorbEpisodeIntoSurvivor(ctx, tx.tx, survivor.ID, ep.ID); err != nil {
-			return false, err
-		}
+	mergedEntries := mergeFoldedEntries(episodes, entriesByEpisode)
+	mergedFiles := mergeFoldedFiles(newEpisodeID, episodes, filesByEpisode)
+	mergedCommits := mergeFoldedCommits(newEpisodeID, episodes, commitsByEpisode)
+
+	args := make([]any, len(episodeIDs))
+	for i, id := range episodeIDs {
+		args[i] = id
+	}
+	//nolint:gosec // placeholders are static question marks
+	if _, err := tx.tx.ExecContext(ctx,
+		"DELETE FROM episodes WHERE id IN ("+placeholders(len(episodeIDs))+")",
+		args...,
+	); err != nil {
+		return false, err
 	}
 
 	var l1Ptr *string
@@ -325,103 +333,97 @@ func (tx *Tx) FoldLandedEpisodes(ctx context.Context, repositoryID, landedSHA st
 		l2Ptr = &combined
 	}
 
-	if _, err := tx.tx.ExecContext(ctx, `
-		UPDATE episodes
-		SET started_at = ?, ended_at = ?, summary_status = 'pending',
-		    l1 = ?, l2 = ?, published_at = NULL
-		WHERE id = ?`,
-		timestamp(minStartedAt), timestamp(maxEndedAt),
-		nullableString(l1Ptr), nullableString(l2Ptr), survivor.ID,
-	); err != nil {
+	foldedRecord := EpisodeRecord{
+		ID:              newEpisodeID,
+		ConversationID:  latest.ConversationID,
+		Harness:         latest.Harness,
+		BoundaryCursor:  latest.BoundaryCursor,
+		CompactionEpoch: latest.CompactionEpoch,
+		SummaryStatus:   "pending",
+		L1:              l1Ptr,
+		L2:              l2Ptr,
+		StartedAt:       minStartedAt,
+		EndedAt:         maxEndedAt,
+		CreatedAt:       latest.CreatedAt,
+		EntryCount:      len(mergedEntries),
+	}
+	if err := tx.SaveEpisode(ctx, foldedRecord, mergedEntries, mergedFiles, mergedCommits); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-func replaceEpisodeEntries(ctx context.Context, tx *sql.Tx, episodeID string, entries []EpisodeEntryRecord) error {
-	if _, err := tx.ExecContext(ctx,
-		"DELETE FROM episode_entries WHERE episode_id = ?",
-		episodeID,
-	); err != nil {
-		return err
-	}
-	for pos, entry := range entries {
-		metaJSON := entry.MetaJSON
-		if metaJSON == "" {
-			metaJSON = "{}"
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO episode_entries(episode_id, position, kind, text, meta_json)
-			VALUES (?, ?, ?, ?, ?)`,
-			episodeID, pos, entry.Kind, entry.Text, metaJSON,
-		); err != nil {
-			return err
+func mergeFoldedEntries(
+	episodes []EpisodeRecord,
+	entriesByEpisode map[string][]EpisodeEntryRecord,
+) []EpisodeEntryRecord {
+	var merged []EpisodeEntryRecord
+	for _, ep := range episodes {
+		for _, entry := range entriesByEpisode[ep.ID] {
+			entry.Position = len(merged)
+			merged = append(merged, entry)
 		}
 	}
-	return nil
+	return merged
 }
 
-func absorbEpisodeIntoSurvivor(ctx context.Context, tx *sql.Tx, survivorID, absorbedID string) error {
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE episode_files
-		SET landed = 1
-		WHERE episode_id = ?
-		  AND EXISTS (
-			SELECT 1 FROM episode_files a
-			WHERE a.episode_id = ?
-			  AND a.repository_id = episode_files.repository_id
-			  AND a.path = episode_files.path
-			  AND a.landed = 1
-		  )`,
-		survivorID, absorbedID,
-	); err != nil {
-		return err
+func mergeFoldedFiles(
+	newEpisodeID string,
+	episodes []EpisodeRecord,
+	filesByEpisode map[string][]EpisodeFileRecord,
+) []EpisodeFileRecord {
+	type fileKey struct {
+		repositoryID string
+		path         string
 	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT OR IGNORE INTO episode_files(episode_id, repository_id, path, landed)
-		SELECT ?, repository_id, path, landed
-		FROM episode_files
-		WHERE episode_id = ?`,
-		survivorID, absorbedID,
-	); err != nil {
-		return err
+	indexByKey := make(map[fileKey]int)
+	var merged []EpisodeFileRecord
+	for _, ep := range episodes {
+		for _, file := range filesByEpisode[ep.ID] {
+			key := fileKey{repositoryID: file.RepositoryID, path: file.Path}
+			if idx, exists := indexByKey[key]; exists {
+				if file.Landed {
+					merged[idx].Landed = true
+				}
+				continue
+			}
+			indexByKey[key] = len(merged)
+			file.EpisodeID = newEpisodeID
+			merged = append(merged, file)
+		}
 	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE episode_commits
-		SET landed_sha = COALESCE(
-				landed_sha,
-				(SELECT a.landed_sha FROM episode_commits a
-				 WHERE a.episode_id = ? AND a.repository_id = episode_commits.repository_id AND a.original_sha = episode_commits.original_sha)
-			),
-		    last_checked_at = COALESCE(
-				last_checked_at,
-				(SELECT a.last_checked_at FROM episode_commits a
-				 WHERE a.episode_id = ? AND a.repository_id = episode_commits.repository_id AND a.original_sha = episode_commits.original_sha)
-			)
-		WHERE episode_id = ? AND landed_sha IS NULL`,
-		absorbedID, absorbedID, survivorID,
-	); err != nil {
-		return err
+	return merged
+}
+
+func mergeFoldedCommits(
+	newEpisodeID string,
+	episodes []EpisodeRecord,
+	commitsByEpisode map[string][]EpisodeCommitRecord,
+) []EpisodeCommitRecord {
+	type commitKey struct {
+		repositoryID string
+		originalSHA  string
 	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE OR IGNORE episode_commits
-		SET episode_id = ?
-		WHERE episode_id = ?`,
-		survivorID, absorbedID,
-	); err != nil {
-		return err
+	indexByKey := make(map[commitKey]int)
+	var merged []EpisodeCommitRecord
+	for _, ep := range episodes {
+		for _, commit := range commitsByEpisode[ep.ID] {
+			key := commitKey{repositoryID: commit.RepositoryID, originalSHA: commit.OriginalSHA}
+			if idx, exists := indexByKey[key]; exists {
+				if merged[idx].LandedSHA == nil && commit.LandedSHA != nil {
+					merged[idx].LandedSHA = commit.LandedSHA
+				}
+				if merged[idx].LastCheckedAt == nil && commit.LastCheckedAt != nil {
+					merged[idx].LastCheckedAt = commit.LastCheckedAt
+				}
+				continue
+			}
+			indexByKey[key] = len(merged)
+			commit.EpisodeID = newEpisodeID
+			merged = append(merged, commit)
+		}
 	}
-	if _, err := tx.ExecContext(ctx,
-		"DELETE FROM episode_commits WHERE episode_id = ?",
-		absorbedID,
-	); err != nil {
-		return err
-	}
-	_, err := tx.ExecContext(ctx,
-		"DELETE FROM episodes WHERE id = ?",
-		absorbedID,
-	)
-	return err
+	return merged
 }
 
 func listEpisodesByLandedSHA(ctx context.Context, q querier, repositoryID, landedSHA string) ([]EpisodeRecord, error) {

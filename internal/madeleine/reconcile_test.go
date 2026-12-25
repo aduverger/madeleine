@@ -2,6 +2,7 @@ package madeleine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -817,7 +818,7 @@ esac
 		t.Fatalf("rec = %#v, want Landed=5", rec)
 	}
 
-	// PR A's 3 commits folded into 1 landed Episode (ep3 surviving with earliest L1 + all 3 L2s + both surviving files).
+	// PR A's 3 commits folded into 1 landed Episode with a fresh ID, earliest L1, all 3 L2s, and both surviving files.
 	ctxFeature, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "feature.go"})
 	if err != nil {
 		t.Fatal(err)
@@ -830,22 +831,27 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ctxFeature.Episodes) != 1 || ctxFeature.Episodes[0].EpisodeID != ep3.Episode.ID ||
+	if len(ctxFeature.Episodes) != 1 ||
+		ctxFeature.Episodes[0].EpisodeID == ep1.Episode.ID ||
+		ctxFeature.Episodes[0].EpisodeID == ep2.Episode.ID ||
+		ctxFeature.Episodes[0].EpisodeID == ep3.Episode.ID ||
 		ctxFeature.Episodes[0].L1 != "Added feature for primary reason." {
-		t.Fatalf("feature.go context = %#v, want 1 folded episode %s with feat L1", ctxFeature.Episodes, ep3.Episode.ID)
+		t.Fatalf("feature.go context = %#v, want 1 freshly-minted folded episode with feat L1", ctxFeature.Episodes)
 	}
-	if len(ctxTest.Episodes) != 1 || ctxTest.Episodes[0].EpisodeID != ep3.Episode.ID {
-		t.Fatalf("feature_test.go context = %#v, want same folded episode %s", ctxTest.Episodes, ep3.Episode.ID)
+	foldedID := ctxFeature.Episodes[0].EpisodeID
+	if len(ctxTest.Episodes) != 1 || ctxTest.Episodes[0].EpisodeID != foldedID {
+		t.Fatalf("feature_test.go context = %#v, want same folded episode %s", ctxTest.Episodes, foldedID)
 	}
 	if len(ctxReverted.Episodes) != 0 {
 		t.Fatalf("temp.go must stay unlanded, got %#v", ctxReverted.Episodes)
 	}
 
-	// Absorbed episode IDs are gone; survivor is pending re-summarization with all 3 prior L2s & all entries.
-	if _, err := service.GetEpisode(ctx, ep1.Episode.ID); err == nil {
-		t.Fatalf("absorbed episode %s should have been deleted", ep1.Episode.ID)
+	// Pre-fold episode IDs are gone, so an in-flight PublishEpisodeSummary for a pre-fold ID fails cleanly
+	// with ErrNotFound instead of overwriting the folded Episode's L1/L2.
+	if _, err := service.PublishEpisodeSummary(ctx, ep3.Episode.ID, "Stale single-commit L1.", "Stale single-commit L2."); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale PublishEpisodeSummary(ep3) error = %v, want ErrNotFound", err)
 	}
-	folded, err := service.GetEpisode(ctx, ep3.Episode.ID)
+	folded, err := service.GetEpisode(ctx, foldedID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -861,8 +867,8 @@ esac
 		t.Fatalf("boundaries = %v (%v), want [step:30]", boundaries, err)
 	}
 
-	// Unified re-summarization publishes cleanly.
-	if _, err := service.PublishEpisodeSummary(ctx, ep3.Episode.ID, "Unified PR #43 L1.", "Unified PR #43 L2."); err != nil {
+	// Unified re-summarization publishes cleanly onto the fresh folded ID.
+	if _, err := service.PublishEpisodeSummary(ctx, foldedID, "Unified PR #43 L1.", "Unified PR #43 L2."); err != nil {
 		t.Fatal(err)
 	}
 

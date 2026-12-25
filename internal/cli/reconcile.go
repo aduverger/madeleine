@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/aduverger/madeleine/internal/harness/agy"
 	"github.com/aduverger/madeleine/internal/madeleine"
 )
 
@@ -29,8 +30,11 @@ func runReconcileBackground(
 	if err != nil {
 		return exitSuccess
 	}
-	defer service.Close()
 
-	_, _ = service.ReconcileRepository(ctx, strings.TrimSpace(*repo), 0)
+	res, recErr := service.ReconcileRepository(ctx, strings.TrimSpace(*repo), 0)
+	_ = service.Close()
+	if recErr == nil && res.Landed > 0 {
+		_, _ = agy.RunSummarize(ctx, agy.SummarizeOptions{Home: home})
+	}
 	return exitSuccess
 }

@@ -116,7 +116,11 @@ func (s *Service) ReconcileRepository(ctx context.Context, repositoryRoot string
 
 	for _, landedSHA := range landedSHAs {
 		if err := s.database.WithTransaction(ctx, func(transaction *store.Tx) error {
-			_, foldErr := transaction.FoldLandedEpisodes(ctx, repo.id, landedSHA)
+			foldedID, idErr := newEpisodeID()
+			if idErr != nil {
+				return idErr
+			}
+			_, foldErr := transaction.FoldLandedEpisodes(ctx, repo.id, landedSHA, string(foldedID))
 			return foldErr
 		}); err != nil {
 			return ReconcileResult{}, wrapError("reconcile repository", repositoryRoot, err)

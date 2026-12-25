@@ -93,6 +93,7 @@ export class MadeleineLifecycle {
     this.workController = new AbortController();
     this.summaryQueue.stop();
     this.workspace.reset();
+    this.workspace.setOnReconcileLanded(() => this.summaryQueue.enqueueDrain(ctx));
     this.persistedEntryIDs.clear();
     this.injectedEpisodeIDs.clear();
     this.pendingNestedContexts.clear();
@@ -224,6 +225,7 @@ export class MadeleineLifecycle {
   private onSessionShutdown(): void {
     this.workController.abort();
     this.summaryQueue.stop();
+    this.workspace.setOnReconcileLanded(undefined);
     this.pendingNestedContexts.clear();
     this.nestedMutationPathsByCallID.clear();
   }

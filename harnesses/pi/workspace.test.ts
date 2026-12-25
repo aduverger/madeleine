@@ -21,10 +21,11 @@ describe("WorkspaceTracker", () => {
       const realRepoA = await realpath(repoA);
 
       const reconcileCalls: string[] = [];
+      let landedCount = 0;
       const client: WorkspaceClient = {
         async reconcileRepository(path) {
           reconcileCalls.push(path);
-          return { checked: 0, landed: 0 };
+          return { checked: 1, landed: landedCount };
         },
       };
 
@@ -36,6 +37,10 @@ describe("WorkspaceTracker", () => {
       };
 
       const tracker = new WorkspaceTracker(client, git);
+      let landedNotified = 0;
+      tracker.setOnReconcileLanded(() => {
+        landedNotified++;
+      });
 
       expect(await tracker.resolveForPath(nonGitFile)).toBeUndefined();
       expect(reconcileCalls).toHaveLength(0);
@@ -45,6 +50,15 @@ describe("WorkspaceTracker", () => {
       expect(info1?.worktreeRoot).toBe(realRepoA);
       expect(info2?.worktreeRoot).toBe(realRepoA);
       expect(reconcileCalls).toEqual([realRepoA]);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(landedNotified).toBe(0);
+
+      // On reset + landed > 0, callback fires so lifecycle can drain newly folded pending summaries.
+      tracker.reset();
+      landedCount = 2;
+      await tracker.resolveForPath(fileA1);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(landedNotified).toBe(1);
 
       await tracker.markPathTouched(fileA1);
       head = "sha-2";

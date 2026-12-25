@@ -319,13 +319,13 @@ func TestFoldLandedEpisodesMergesAcrossBatchesAndPreservesFTSIntegrity(t *testin
 		}); err != nil {
 			return err
 		}
-		// Batch 1 folds ep-1 + ep-2 into ep-2 (handling overlapping shared.go and duplicate original_sha c1).
-		folded, err := tx.FoldLandedEpisodes(ctx, "repo-1", landed)
+		// Batch 1 folds ep-1 + ep-2 into ep-fold-1 (handling overlapping shared.go and duplicate original_sha c1).
+		folded, err := tx.FoldLandedEpisodes(ctx, "repo-1", landed, "ep-fold-1")
 		if err != nil || !folded {
 			t.Fatalf("first fold = (%v, %v), want (true, nil)", folded, err)
 		}
 
-		// Batch 2 later lands ep-3 onto the same squash SHA and folds into ep-3.
+		// Batch 2 later lands ep-3 onto the same squash SHA and folds into ep-fold-2.
 		if err := tx.SaveEpisode(ctx, EpisodeRecord{
 			ID: "ep-3", ConversationID: "conv-1", BoundaryCursor: "step:30",
 			SummaryStatus: "published", L1: &l1Third, L2: &l2Third,
@@ -339,7 +339,7 @@ func TestFoldLandedEpisodesMergesAcrossBatchesAndPreservesFTSIntegrity(t *testin
 		}); err != nil {
 			return err
 		}
-		folded, err = tx.FoldLandedEpisodes(ctx, "repo-1", landed)
+		folded, err = tx.FoldLandedEpisodes(ctx, "repo-1", landed, "ep-fold-2")
 		if err != nil || !folded {
 			t.Fatalf("second fold = (%v, %v), want (true, nil)", folded, err)
 		}
@@ -349,9 +349,9 @@ func TestFoldLandedEpisodesMergesAcrossBatchesAndPreservesFTSIntegrity(t *testin
 		t.Fatal(err)
 	}
 
-	survivor, found, err := database.GetEpisode(ctx, "ep-3")
+	survivor, found, err := database.GetEpisode(ctx, "ep-fold-2")
 	if err != nil || !found {
-		t.Fatalf("GetEpisode(ep-3) = (%#v, %v, %v)", survivor, found, err)
+		t.Fatalf("GetEpisode(ep-fold-2) = (%#v, %v, %v)", survivor, found, err)
 	}
 	if survivor.BoundaryCursor != "step:30" || survivor.SummaryStatus != "pending" || !survivor.StartedAt.Equal(t1) || !survivor.EndedAt.Equal(t3) {
 		t.Fatalf("survivor metadata = %#v", survivor)
@@ -374,8 +374,8 @@ func TestFoldLandedEpisodesMergesAcrossBatchesAndPreservesFTSIntegrity(t *testin
 		}
 	}
 	for _, token := range []string{"First slice L2 rationale", "ep1-entry-token", "ep2-entry-token", "ep3-entry-token"} {
-		hits, err := database.SearchEligibleEpisodesFTS(ctx, []string{"ep-3"}, token, 5)
-		if err != nil || len(hits) != 1 || hits[0].EpisodeID != "ep-3" {
+		hits, err := database.SearchEligibleEpisodesFTS(ctx, []string{"ep-fold-2"}, token, 5)
+		if err != nil || len(hits) != 1 || hits[0].EpisodeID != "ep-fold-2" {
 			t.Fatalf("FTS search for %q = (%#v, %v)", token, hits, err)
 		}
 	}

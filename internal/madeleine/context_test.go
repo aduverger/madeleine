@@ -241,7 +241,8 @@ func TestThreeTierVisibilityAntiEchoAndPendingFallback(t *testing.T) {
 		t.Fatalf("Tier 3 read with empty PATH (zero git calls) failed: %v", err)
 	}
 	if len(ctxTier3.Episodes) != 1 ||
-		ctxTier3.Episodes[0].EpisodeID != epTier2.Episode.ID ||
+		ctxTier3.Episodes[0].EpisodeID == epTier1.Episode.ID ||
+		ctxTier3.Episodes[0].EpisodeID == epTier2.Episode.ID ||
 		ctxTier3.Episodes[0].Scope != ScopeLanded ||
 		ctxTier3.Episodes[0].L1 != "Smoothed webhook spikes with a token bucket limiter." {
 		t.Fatalf("Tier 3 episodes = %#v", ctxTier3.Episodes)
