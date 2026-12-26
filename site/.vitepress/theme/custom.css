@@ -1,4 +1,4 @@
-/* Madeleine — Squared / Retro-Pixel Theme (Mistral-inspired warm parchment + pixel gold/ember) */
+/* Madeleine: Squared / Retro-Pixel Theme (Mistral-inspired warm parchment + pixel gold/ember) */
 
 :root {
   /* Fonts */
@@ -6,7 +6,7 @@
   --vp-font-family-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --madeleine-font-pixel: "Silkscreen", "JetBrains Mono", ui-monospace, monospace;
 
-  /* Light canvas — warm archival parchment */
+  /* Light canvas: warm archival parchment */
   --vp-c-bg: #fffaeb;
   --vp-c-bg-alt: #f5edd8;
   --vp-c-bg-elv: #fffdf5;
@@ -73,7 +73,7 @@
 }
 
 .dark {
-  /* Dark canvas — pitch ink matching madeleine-logo.png */
+  /* Dark canvas: pitch ink matching madeleine-logo.png */
   --vp-c-bg: #0c0b0a;
   --vp-c-bg-alt: #13110f;
   --vp-c-bg-elv: #171411;
@@ -225,7 +225,7 @@
 }
 
 /* ============================================================
-   Home Hero — Blueprint Grid + Pixel Frame + Hard Drop Shadows
+   Home Hero: Blueprint Grid + Pixel Frame + Hard Drop Shadows
    ============================================================ */
 
 .VPHomeHero {
@@ -341,7 +341,7 @@
 }
 
 /* ============================================================
-   Home Features — Architectural Numbered Pixel Cells
+   Home Features: Architectural Numbered Pixel Cells
    ============================================================ */
 
 .VPFeatures {

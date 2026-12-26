@@ -17,7 +17,7 @@ madeleine doctor
 
 ### Antigravity CLI (`agy`)
 
-Zero Node.js dependency — hooks, detached background summarization, and MCP tools all run directly through the `madeleine` binary.
+Zero Node.js dependency: hooks, detached background summarization, and MCP tools all run directly through the `madeleine` binary.
 
 ```sh
 git clone https://github.com/aduverger/madeleine.git

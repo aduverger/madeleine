@@ -70,7 +70,7 @@ export default defineConfig({
 
     footer: {
       message: "Released under the Apache-2.0 License.",
-      copyright: "Madeleine — Local-first memory for coding agents.",
+      copyright: "Madeleine: Local-first memory for coding agents.",
     },
   },
 });

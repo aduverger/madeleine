@@ -4,7 +4,7 @@ layout: home
 hero:
   name: Madeleine
   text: The codebase is the memory index.
-  tagline: Local-first historical context for coding agents — attached to the exact files they read, grounded in Git history, with zero daemon and zero vector database.
+  tagline: Local-first historical context for coding agents, attached to the exact files they read, grounded in Git history, with zero daemon and zero vector database.
   image:
     src: /madeleine-logo.png
     alt: Madeleine logo
@@ -21,7 +21,7 @@ hero:
 
 features:
   - title: Proactive Recall on File Read
-    details: When an agent opens a file, Madeleine injects up to 6 salience-ranked L1 summaries explaining WHY previous changes happened—no manual search query required.
+    details: When an agent opens a file, Madeleine injects up to 6 salience-ranked L1 summaries explaining WHY previous changes happened, with no manual search query required.
   - title: Git-Native 3-Tier Visibility
     details: Abandoned branches and reverted edits never leak into main. Commits survive git rebase, amend, and GitHub squash-merges automatically.
   - title: Lossless Progressive Disclosure
@@ -46,4 +46,4 @@ git clone https://github.com/aduverger/madeleine.git
 agy plugin install ./madeleine/harnesses/agy
 ```
 
-> *In Marcel Proust's In Search of Lost Time, involuntary memory is triggered by a single sensory cue—the taste of a madeleine dipped in tea. For a coding agent, opening a file is that cue.*
+> *In Marcel Proust's In Search of Lost Time, involuntary memory is triggered by a single sensory cue: the taste of a madeleine dipped in tea. For a coding agent, opening a file is that cue.*

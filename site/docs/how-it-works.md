@@ -4,12 +4,12 @@
 
 When a coding agent opens a file, `git blame` and `git log` show *what* changed and *when*. Madeleine supplies the missing **why**: the postmortems, architectural tradeoffs, rejected alternatives, compliance policies, and verbatim conversation evidence from earlier agent work that intentionally modified that exact file.
 
-Navigation is the sole top-level relevance signal — there is no vector database, embedding daemon, or global fuzzy retrieval guessing which memories belong in your prompt.
+Navigation is the sole top-level relevance signal: there is no vector database, embedding daemon, or global fuzzy retrieval guessing which memories belong in your prompt.
 
 ## Two Product Objects
 
-- **Conversation** — a harness-owned thread keyed by `(harness, external_id)` that can span multiple Git repositories and tracks a monotonic `compaction_epoch`.
-- **Episode** — one bounded slice of agent work anchored to a commit (or a pre-compaction checkpoint), storing:
+- **Conversation:** a harness-owned thread keyed by `(harness, external_id)` that can span multiple Git repositories and tracks a monotonic `compaction_epoch`.
+- **Episode:** one bounded slice of agent work anchored to a commit (or a pre-compaction checkpoint), storing:
   - Harness-edited `(repository, path)` rows (ignoring lockfiles and unedited noise)
   - Observed commits with `git patch-id --stable` and `(author_email, author_date, subject)` rebase fingerprints
   - Concise `L1` summary (≤400 chars), longer `L2` brief (~300–600 tokens), and salience `category`
@@ -49,9 +49,9 @@ Abandoned experiments and reverted files must **never** poison `main` or unrelat
 
 | Tier | Eligibility | Read Cost | Purpose |
 |---|---|---|---|
-| **Tier 3 — Landed** | Verified ancestor of `origin/HEAD` (including GitHub squash/rebase-merged PRs, intersected with the landed commit's changed paths) | Pure SQLite (zero `git` calls) | Permanent memory on `main` and all branches from `main` |
-| **Tier 2 — Branch-local** | Unlanded commit that is an ancestor of current `HEAD` (survives `git rebase` and `git commit --amend`) | Cached `merge-base --is-ancestor` only for unlanded candidates | Active feature-branch context across turns, compactions, and follow-up sessions |
-| **Tier 1 — Session-live** | Uncommitted pre-compaction edits in the same Conversation | Pure SQLite | Preserves pre-compaction reasoning before the first commit |
+| **Tier 3: Landed** | Verified ancestor of `origin/HEAD` (including GitHub squash/rebase-merged PRs, intersected with the landed commit's changed paths) | Pure SQLite (zero `git` calls) | Permanent memory on `main` and all branches from `main` |
+| **Tier 2: Branch-local** | Unlanded commit that is an ancestor of current `HEAD` (survives `git rebase` and `git commit --amend`) | Cached `merge-base --is-ancestor` only for unlanded candidates | Active feature-branch context across turns, compactions, and follow-up sessions |
+| **Tier 1: Session-live** | Uncommitted pre-compaction edits in the same Conversation | Pure SQLite | Preserves pre-compaction reasoning before the first commit |
 
 **Anti-echo rule:** Madeleine never injects Episodes from the caller's own current `(conversation, compaction_epoch)` while those turns are still live in context.
 
