@@ -6,115 +6,98 @@
 
 # The Codebase Is the Memory Index
 
-<div class="blog-meta">December 26, 2026 · Benchmarking Madeleine v0.5.1 vs. Mem0, claude-mem, MEMORY.md, and Raw SQL</div>
+<div class="blog-meta">December 26, 2026 · Benchmarking Madeleine v0.5.1 vs. Mem0, claude-mem, and MEMORY.md</div>
 
-Most agent memory systems start from the same assumption: treat past conversations like a pile of documents, extract facts or embeddings into a vector database, and hope the agent searches for the right keywords before making a mistake.
+Most agent memory systems start from the same assumption: treat past conversations like a pile of documents, extract atomic facts or embeddings into a vector database, and hope the agent searches for the right keywords before making a mistake.
 
 For coding agents, that assumption is backwards.
 
-A coding agent does not wander in the dark; it navigates a **Git repository**. Every time it opens `payout.go` or `ledger.go`, it has already told you the exact scope it cares about. Git already records *what* changed and *when*. The only missing piece is **why**: the SEV-1 postmortem behind a weird sequential loop, the compliance rule forbidding hard-deletes, or the partner-bank constraint that ruled out an obvious refactor six months ago.
+A coding agent does not wander in the dark; it navigates a **Git repository**. Every time it opens `payout.go` or `src/commands/index.rs`, it has already told you the exact scope it cares about. Git already records *what* changed and *when*. The only missing piece is **why**: the SEV-1 postmortem behind a weird concurrency cap, the compliance ruling forbidding in-place invoice edits, or the benchmark verdict that ruled out an obvious refactor three months ago.
 
-That is the bet behind **[Madeleine](/)**: **the codebase itself is the memory index.** One Go binary, one local SQLite file, zero background daemon, zero vector database.
+That is the bet behind **[Madeleine](/)**: **the codebase itself is the memory index.** One Go binary, one local SQLite file, zero background daemon, zero vector database, and lossless verbatim transcripts underneath compact file-anchored summaries.
 
-To see whether that bet holds up (and where it breaks), we ran **240 real coding-agent evaluations** comparing Madeleine head-to-head against **Mem0 (`2.2.1`)**, **claude-mem (`17.20.8`)**, a continuously maintained **`MEMORY.md`**, and **raw SQLite session logs** ("Bitter Lesson" baselines).
-
----
-
-## The Benchmark Setup (No Toy Trivia)
-
-Most memory benchmarks test conversational trivia (*"What did the user say their favorite coffee was?"*). Coding agents fail in much nastier ways. We built two complementary suites where **every single arm received the 100% identical, unhinted user prompt** and was graded deterministically with `go test`:
-
-1. **Suite A: `paycore` (20 tasks, 12-month B2B payments codebase):**
-   - 8 Go modules, **37 landed sessions** (including a real 4-commit squash-merged PR) plus **7 newer abandoned/reverted branches** arguing for dangerous ideas (16-worker payout parallelism, hard-deleting GDPR rows, banker's rounding) that never merged to `main`.
-   - 17 tasks testing outage/optimization traps, abandoned-branch poisoning, multi-stage policy drift, deep hot-file history (13 episodes on `payout.go` and `ledger.go`), and cross-module contracts, plus **3 negative-control tasks** where history isn't needed (measuring wasted latency and tool calls).
-2. **Suite B: Real OSS `prometheus/client_golang` (10 real Dec 2026 PRs):**
-   - Seeded with **30 real merged PRs** (actual GitHub descriptions, review comments, and merge commits strictly before `2026-12-08`) plus **7 real closed/abandoned PRs**.
-   - Evaluated on 10 real subsequent PRs checked out at `merge_commit^1` and graded against the exact upstream `*_test.go` files.
-
-Every arm used the **exact same solver model (`gemini-4-hydrogen-medium`)** and **exact same write-time summarizer (`gemini-helium-low`)**. Both `Mem0` (`mem0ai 2.2.1` + embedded Qdrant + local `BAAI/bge-small-en-v1.5` embeddings) and `claude-mem` (`17.20.8` Bun daemon + SQLite FTS5 + `granite-embedding-97m-multilingual-r2` semantic search + `/api/context/inject`) ran as real local installations, not synthetic mocks.
+To test that bet rigorously (and see where each memory architecture breaks), we ran **220 real coding-agent evaluations** comparing **Madeleine (`v0.5.1`)** head-to-head against **Mem0 (`2.2.1`)**, **claude-mem (`17.20.8`)**, a 200-line **`MEMORY.md`**, and **No memory** across two challenging software-engineering suites. Every single run (every solver, write-time summarizer, third-party observer/extractor, and blind grader) used **`gemini-helium-high`**.
 
 ---
 
-## Results: Suite A (`paycore`, 20 Tasks)
+## Two Suites Built Around Real Engineering History
 
-| Memory Layer | Decision Tasks (17) | Mean Latency | Mean Query Tokens | Neg-Control Overhead | Write-Time Tokens *(LLM calls)* | Runtime Footprint |
-|---|---:|---:|---:|---|---:|---|
-| **No memory** | 6/17 *(35.3%)* | 44.8s | 43.6k | n/a | **0** | None |
-| **Mem0** *(2.2.1)* | **16/17** *(94.1%)* | 53.0s | 49.3k | 2 wasted queries *(2/3)* | 1,103k *(44)* | Python + Qdrant + FastEmbed |
-| **claude-mem** *(17.20.8)* | **16/17** *(94.1%)* | 46.3s | 46.0k | 0 queries *(5.9 KB index)* | 2,463k *(132)* | Bun daemon + SQLite + local embeddings |
-| **Madeleine** *(v0.5.1)* | **16/17** *(94.1%)* | **44.9s** | **45.6k** | **0 queries** | **857k** *(45)* | **1 Go binary + 1 SQLite file** |
-| *`MEMORY.md` (92 lines, landed only)* | *17/17 (100%)* | *43.0s* | *46.7k* | *0 queries* | *271k (13)* | *Flat file (capped at 200 lines)* |
-| *Raw SQL (neutral hint)* | *17/17 (100%)* | *51.2s* | *50.1k* | *0 queries* | *0* | *SQLite log (see caveat below)* |
-| *Raw SQL (forced every turn)* | *17/17 (100%)* | *53.8s* | *52.0k* | *7 wasted queries (3/3)* | *0* | *SQLite log* |
+Most memory benchmarks test conversational trivia (*"What is the user's favorite coffee?"*). Coding agents fail in much harder ways, so we evaluated two complementary workloads where reading the current code alone is not enough:
 
-## Results: Suite B (Real `prometheus/client_golang`, 10 PRs)
+1. **Suite 1: External Real-World Coding Sessions ([`huggingface/recall-eval`](https://huggingface.co/datasets/huggingface/recall-eval) · `funes-memory`):**
+   - An unmodified external Hugging Face benchmark of **139 real coding-agent sessions** (94 Claude Code, 38 Codex, 7 Pi; **38,703 messages**) from the real development of [`huggingface/funes`](https://github.com/huggingface/funes).
+   - Evaluated inside a real checkout of `huggingface/funes` on a deterministic stratified sample (`seed=42`) of **24 questions**: 8 `decision` (architectural choices), 8 `investigation` (debugging root causes), and 8 `verdict` (benchmark and experiment outcomes), graded blindly against Hugging Face's official gold quotes and session messages.
+2. **Suite 2: Production-Scale Codebase Evolution (`paycore-scale`, 24 Go modules, 108 sessions):**
+   - A 24-module B2B payments and ledger Go repository with **93 landed sessions** (including a real 4-commit squash-merged PR) plus **15 newer abandoned/reverted branches** proposing tempting changes that never merged to `main`.
+   - Evaluated on **20 unhinted engineering tickets** (17 decision-dependent tasks spanning SEV-1 outage traps, abandoned-branch poisoning, multi-stage policy drift, deep hot-file history, Fedwire/NACHA/EU-VAT/partner-throttling contracts + 3 negative controls), graded deterministically with `go test -race`.
 
-| Memory Layer | Resolved (10) | Mean / Med Latency | Mean Query Tokens | Live Memory Usage | Write-Time Tokens *(LLM calls)* |
-|---|---:|---:|---:|---|---:|
-| **No memory** | 6/10 | 109.5s / 111.8s | 90.9k | n/a | **0** |
-| **Mem0** *(2.2.1)* | 6/10 | 142.7s / 145.2s | 91.7k | 6 queries *(6/10 PRs)* | 1,001k *(37)* |
-| **claude-mem** *(17.20.8)* | 6/10 | 133.2s / 140.3s | 86.2k | 5.4 KB `SessionStart` index, 0 queries | 2,241k *(111)* |
-| **Madeleine** *(v0.5.1)* | 6/10 | **100.4s / 95.7s** | 88.1k | **9/10 auto-injected on read** | **771k** *(37)* |
-| *`MEMORY.md` (136 lines)* | *6/10* | *113.5s / 112.5s* | *86.6k* | *Static prompt* | *216k (10)* |
-| *Raw SQL (neutral hint)* | *6/10* | *103.1s / 107.9s* | *86.5k* | ***0 queries** (0/10 PRs)* | *0* |
-| *Raw SQL (forced every turn)* | *6/10* | *96.8s / 103.7s* | *79.1k* | *11 queries (10/10 PRs)* | *0* |
-
-*(One upstream PR, `#2245`, added a new unexported helper referenced directly by its upstream test file, so all arms capped at 6/9 = 66.7% on solvable PRs.)*
+Both `Mem0` (`mem0ai 2.2.1` + embedded Qdrant + local `BAAI/bge-small-en-v1.5` embeddings) and `claude-mem` (`17.20.8` Bun daemon + SQLite FTS5 + `granite-embedding-97m-multilingual-r2` + `/api/context/inject`) ran as real local installations through a local OpenAI-compatible proxy backed by `gemini-helium-high`.
 
 ---
 
-## What the Benchmark Actually Proved
+## Results: Suite 1 (`huggingface/recall-eval` · 139 Real Sessions)
 
-When **Madeleine v0.5.1**, **Mem0**, and **claude-mem** all tie at **16/17 (94.1%)** on company decisions and **6/10** on real Prometheus PRs, the architectural tradeoffs stop being theoretical. Four things jump right off the table.
+| Memory Layer | Resolved (24) | Decision (8) | Investigation (8) | Verdict (8) | Mean / Med Latency | Mean Query Tokens | Write-Time Tokens *(LLM calls)* |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **No memory** | 2/24 *(8.3%)* | 1/8 | 1/8 | 0/8 | 69.9s / 66.0s | 91.1k | **0** |
+| **`MEMORY.md`** *(200-line cap)* | 8/24 *(33.3%)* | 2/8 | 2/8 | 4/8 | 69.5s / 58.2s | 92.7k | 752k *(18)* |
+| **Mem0** *(2.2.1)* | 11/24 *(45.8%)* | 3/8 | 4/8 | 4/8 | 96.0s / 70.6s | 90.1k | 4.40M *(138)* |
+| **claude-mem** *(17.20.8)* | 11/24 *(45.8%)* | 3/8 | 4/8 | 4/8 | 83.9s / 78.4s | 87.7k | 7.93M *(346)* |
+| **Madeleine** *(v0.5.1)* | **22/24 *(91.7%)*** | **6/8** | **8/8** | **8/8** | **37.7s / 36.4s** | **72.2k** | **4.10M *(139)*** |
 
-### 1. Proactive file-anchored recall beats both "dump everything at startup" and "hope the agent searches"
+## Results: Suite 2 (`paycore-scale` · 24 Modules, 108 Sessions, `go test -race`)
 
-Look at Suite B (`prometheus/client_golang`):
+| Memory Layer | Decision Tasks (17) | All Tasks (20) | Mean / Med Latency | Mean Query Tokens | Neg-Control Queries | Write-Time Tokens *(LLM calls)* | Runtime Footprint |
+|---|---:|---:|---:|---:|---|---:|---|
+| **No memory** | 2/17 *(11.8%)* | 4/20 | 118.6s / 120.6s | 71.8k | n/a | **0** | None |
+| **Mem0** *(2.2.1)* | **17/17 *(100%)*** | **20/20** | 99.5s / 99.3s | 81.8k | 15 queries *(3/3)* | 2.84M *(108)* | Python + Qdrant + FastEmbed |
+| **claude-mem** *(17.20.8)* | **17/17 *(100%)*** | **20/20** | 105.3s / 91.6s | 73.5k | 0 queries | 5.61M *(284)* | Bun daemon + SQLite + local embeddings |
+| **Madeleine** *(v0.5.1)* | **17/17 *(100%)*** | **20/20** | **73.4s / 71.5s** | **70.1k** | 8 queries *(1/3)* | **2.00M *(109)*** | **1 Go binary + 1 SQLite file** |
+| *`MEMORY.md` (186 lines, landed only)* | *17/17 (100%)* | *20/20* | *68.3s / 66.1s* | *64.0k* | *0 queries* | *543k (19)* | *Flat file (21.2 KB, 200-line cap)* |
 
-- **Raw SQL (neutral hint)** ran **0 queries across all 10 PRs**. Without a push cue, agents working on normal bug fixes simply don't stop to query an external memory database.
-- **claude-mem** solved that by injecting a **5.4–5.9 KB global project timeline at `SessionStart`**, even when the session only touches one file or needs no history at all. On Suite B, that extra noise slowed mean solve time to **133.2s**.
-- **Mem0** required manual vector searches, adding tool round-trips that pushed Suite B latency to **142.7s** and triggered unnecessary queries on 2 of 3 negative controls in Suite A.
-- **Madeleine** injected exact-path context automatically on **9/10 Prometheus PRs** the moment the agent opened a file, cutting Suite B latency to **100.4s** (**25% faster than claude-mem, 30% faster than Mem0, and faster than no memory at all**), while keeping Suite A negative controls at **zero extra tool calls** and the **lowest query tokens (`45.6k`)** of any memory layer.
+---
 
-### 2. Write-time simplicity compounds fast
+## What the Benchmark Actually Shows
 
-Because `claude-mem` captures and summarizes observations across multiple hook stages plus a local embedding backfill worker (`granite-embedding-97m`), seeding 44 sessions took **132 LLM calls and 2.46M tokens** (**2.9× Madeleine's write cost** of `857k` tokens and 45 calls) and **531 seconds** of observer compute.
+### 1. Lossy compression breaks on real coding sessions; lossless progressive disclosure holds up
 
-`Mem0` took **1.10M tokens** (`1.3×` Madeleine) and compressed all 44 sessions down into just **20 atomic facts** with no verbatim transcript underneath. Once a nuance gets dropped during fact deduplication (like the monotonic-timestamp audit invariant in `dh1_ledger_audit_verify`), it is gone forever.
+Look at Suite 1 (`huggingface/recall-eval`), where history comes from 139 real, unscripted developer sessions (38,703 messages) rather than pre-distilled bullet points:
 
-Madeleine runs **one fast summary call per Episode** and stores the sanitized verbatim transcript in SQLite FTS5 underneath. Even when an L1 summary omits a detail, `madeleine_transcript` and `madeleine_search` can still recover the exact original reasoning.
+- **No memory** scores **2/24 (8.3%)**: real engineering verdicts, benchmark comparisons, and debugging root causes do not live in the current source tree.
+- **`MEMORY.md`** collapses to **8/24 (33.3%)**, even after packing **37.8 KB** of dense bullets into 124 lines under the 200-line cap. A flat summary file simply cannot retain exact numbers, stack-overflow causes, and design tradeoffs across months of real sessions.
+- **Mem0 (`45.8%`, 905 Qdrant facts)** and **claude-mem (`45.8%`, 289 observations + 135 summaries)** both lose critical details during write-time compression. When an engineer asks *"On a Mac, how did the LTO variants compare for funes's release build?"* or *"In the ShareGPT test for issue #144, what brought Chinese recall above English?"*, an atomic fact or observation card rarely keeps the exact table, commit hash, or edge-case trigger.
+- **Madeleine scores 22/24 (91.7%)** (including **8/8** on investigations and **8/8** on verdicts), **2.2× faster than claude-mem** (`37.7s` vs `83.9s`), **2.5× faster than Mem0** (`96.0s`), and with the **lowest query tokens (`72.2k`)** of every arm. Because Madeleine stores the sanitized verbatim transcript in SQLite FTS5 beneath compact L1/L2 summaries, the agent can drill straight into exact original turns with `madeleine_search` and `madeleine_transcript` instead of guessing or burning turns grepping the repo. Even on Madeleine's only two misses (`q117` and `q045`), it located the exact gold session.
 
-### 3. The bug our own benchmark caught: "Chore Starvation"
+### 2. Proactive file-anchored recall cuts latency and write-time cost on active coding tasks
 
-Our first benchmark run exposed a real blind spot in pure recency ranking (`ORDER BY ended_at DESC LIMIT 5`): on 13-episode hot files like `payout.go`, five routine Q4 cleanup commits (`tidy imports`, `align struct fields`, `document Err* vars`) completely filled the top-5 slots, pushing a January SEV-1 bank-deadlock postmortem out of sight and dropping Madeleine to `15/17` (`48.5s` on Suite A, `116.7s` on Suite B). Seeing five mundane chores gave the agent false confidence to skip `madeleine_history` and re-introduce the exact deadlock.
+On Suite 2 (`paycore-scale`), `No memory` solves just **2/17 (11.8%)** decision tasks (writing working Go code that violates hidden bank, NACHA, EU VAT, or outage invariants), while all memory layers reach **17/17 (100%)** with `gemini-helium-high`. Once accuracy is matched, operational cost decides whether a memory layer is practical day-to-day:
 
-The fix in **v0.5.1** cost **zero extra LLM calls** and **+0.1% write tokens**:
+- **Latency:** Madeleine finishes tasks in **73.4s** mean (`71.5s` median): **26% faster than Mem0 (`99.5s`)**, **30% faster than claude-mem (`105.3s`)**, and **38% faster than No memory (`118.6s`)** (because agents without memory spend extra turns exploring the codebase trying to infer missing policy rules).
+- **Write-time compute:** Across both suites combined (247 sessions), `claude-mem` required **630 LLM calls and 13.54M write tokens** across its multi-stage observer hooks, and `Mem0` required **246 calls and 7.24M tokens**. Madeleine required **248 calls and 6.10M tokens** (one summary call per Episode, **2.2× fewer write tokens than claude-mem** overall and **2.8× fewer on Suite 2**), with zero background daemon or embedding model.
+- **Query discipline:** On Suite 2's three negative-control tasks, Mem0 fired **15 unnecessary vector searches (3/3 tasks)**, driving its query tokens up to `81.8k`. Madeleine fired `0` queries on two of three negative controls and checked `PlanPayout` on the third only because the prompt explicitly referenced `PlanPayout` in a file carrying rail-downgrade history.
 
-- The existing summary prompt now assigns one discrete category: `incident`, `decision`, `change`, or `routine`.
-- On real `paycore` history, `gemini-helium-low` classified all 34 landed episodes with textbook accuracy (`4 incident`, `9 decision`, `12 change`, `9 routine`), and on real Prometheus PRs showed zero category inflation (`7 decision`, `23 change`, `0 incident`, `0 routine`).
-- Read-time `<madeleine-context>` reserves **3 slots for the newest `[incident]` / `[decision]` invariants**, fills the remaining **3 slots** with the newest non-routine work (cap 6), and demotes `routine` maintenance to backfill-only.
+### 3. Preventing chore starvation with salience categories
 
-That single change fixed the SEV-1 payout trap on first read, cut Suite A latency from `48.5s` to **`44.9s`**, and cut Suite B latency by **14%** (`116.7s` → **`100.4s`**).
+On mature repositories, pure recency ranking (`ORDER BY ended_at DESC`) breaks down quickly: a handful of formatting, lint, or comment-cleanup commits pushes an older SEV-1 postmortem out of the proactive read-time window, giving an agent false confidence that a file has no hidden traps.
 
-### 4. Where Madeleine's real moat lives: Git truth
+Madeleine solves this in the existing single-pass summary call (zero extra LLM calls) by tagging every Episode with a discrete salience category: `incident` (production outage, deadlock, security/data-loss finding, rollback), `decision` (architectural tradeoff, rejected alternative, compliance/partner rule), `change` (standard feature or fix), or `routine` (formatting, imports, renames, lint/docs/test-only cleanup). When an agent opens a file, `<madeleine-context>` selects up to **6 Episodes** by reserving **3 slots for the newest `incident` / `decision` invariants**, filling remaining slots up to 6 with the newest non-routine work, and demoting `routine` maintenance to backfill-only (while `madeleine_history` remains strictly chronological for full timeline inspection).
 
-Every general memory system (`Mem0`, `claude-mem`, and flat `MEMORY.md` files) treats coding sessions as an append-only timeline. None of them natively knows whether a commit:
+### 4. Where Madeleine's structural moat lives: Git truth
+
+General memory layers (`Mem0`, `claude-mem`, and local `MEMORY.md` files) treat coding sessions as an append-only timeline. None of them natively knows whether a commit:
 
 - **Landed on `origin/main`** (including after a GitHub squash-and-merge that rewrites the SHA),
 - **Lives on your current feature branch** (even after `git rebase origin/main` or `git commit --amend`), or
 - **Was abandoned or reverted** on a dead experiment branch.
 
-Madeleine's 3-tier visibility model tracks `git patch-id --stable`, commit fingerprints, and `origin/HEAD` landing reconciliation (intersected with the landed commit's changed files). Reverted files never become landed memory; squashed PR commits fold into one clean Episode; and Tier-3 reads on `main` run in pure SQLite with zero `git` subprocesses.
+Madeleine's 3-tier visibility model tracks `git patch-id --stable`, commit fingerprints, and `origin/HEAD` landing reconciliation intersected with the landed commit's changed paths. Reverted edits never become landed memory, squashed PR commits fold into one clean Episode, and Tier-3 reads on `main` run in pure SQLite with zero `git` subprocesses.
 
 ---
 
-## Honest Caveats (What Still Wins in Narrow Regimes)
+## Honest Caveats
 
-A good benchmark should make you uncomfortable, not just validate your pitch:
-
-- **Small-scale `MEMORY.md` is surprisingly strong (`17/17`, `43.0s`).** When a repo only has ~35 clean landed sessions and no abandoned-branch noise, a 92-line hand- or auto-curated `MEMORY.md` fits effortlessly into every prompt. It only starts breaking down as repos grow past the ~200-line ceiling or accumulate unmerged experimental sessions.
-- **Raw SQL with a clean schema is a serious baseline.** In Suite A, our linear landed commits happened to carry `branch = 'main'` while abandoned experiments used `branch = 'feat/exp-*'`, giving SQL an easier filter than real PR workflows where merged PRs *also* start on `feat/*`. Even so, **Raw SQL (neutral hint)** proved that frontier models self-regulate remarkably well when given raw SQLite access, *provided* they realize history matters (which happened 17/17 times on Suite A, and 0/10 times on Suite B).
-- **Dense multi-decision files still need drill-down.** In Suite A, `ledger.go` accumulated 6 distinct policy decisions plus 4 newer changes. Under `3+3` (cap 6), the 4th-oldest decision sat in `(+7 more episodes not shown)`. That caused our one miss (`dh2_ledger_safe_batch_reverse`), while `madeleine_history` remains one tool call away.
+- **A clean, landed-only `MEMORY.md` still works on compact synthetic rulebooks.** In Suite 2, when `MEMORY.md` was given only the 93 landed sessions (excluding the 15 abandoned branches) and allowed to pack 21.2 KB across 186 lines, it matched `17/17` at `68.3s`. The contrast with Suite 1 (`8/24 = 33.3%` on 139 real sessions) shows the exact boundary: static summary files work only while every important rule fits into ~200 lines and stays cleanly curated to `main`.
+- **Single-pass summarization still costs ~25–30k tokens per large session on `gemini-helium-high`.** In daily production use, Madeleine defaults to `gemini-helium-low` (`MADELEINE_SUMMARY_MODEL`) in a detached background process so session-end latency stays ~20 ms and write costs drop dramatically compared to running a high-reasoning model on every summary.
 
 ---
 
