@@ -10,6 +10,18 @@ export default defineConfig({
 
   head: [
     ["link", { rel: "icon", type: "image/png", href: "/madeleine/madeleine-icon.png" }],
+    ["link", { rel: "preconnect", href: "https://fonts.googleapis.com" }],
+    [
+      "link",
+      { rel: "preconnect", href: "https://fonts.gstatic.com", crossorigin: "" },
+    ],
+    [
+      "link",
+      {
+        rel: "stylesheet",
+        href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Silkscreen:wght@400;700&display=swap",
+      },
+    ],
   ],
 
   themeConfig: {
