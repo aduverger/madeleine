@@ -707,7 +707,7 @@ func TestReconcileFoldsSquashedPREpisodesAndKeepsNonSquashedCommitsSeparate(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.PublishEpisodeSummary(ctx, ep1.Episode.ID, "Added feature for primary reason.", "L2_FEAT: primary-feature-reason."); err != nil {
+	if _, err := service.PublishEpisodeSummary(ctx, ep1.Episode.ID, "Added feature for primary reason.", "L2_FEAT: primary-feature-reason.", CategoryDecision); err != nil {
 		t.Fatal(err)
 	}
 
@@ -732,7 +732,7 @@ func TestReconcileFoldsSquashedPREpisodesAndKeepsNonSquashedCommitsSeparate(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.PublishEpisodeSummary(ctx, ep2.Episode.ID, "Simplified feature.", "L2_SIMPLIFY: removed temp helper."); err != nil {
+	if _, err := service.PublishEpisodeSummary(ctx, ep2.Episode.ID, "Simplified feature.", "L2_SIMPLIFY: removed temp helper.", CategoryRoutine); err != nil {
 		t.Fatal(err)
 	}
 
@@ -752,7 +752,7 @@ func TestReconcileFoldsSquashedPREpisodesAndKeepsNonSquashedCommitsSeparate(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.PublishEpisodeSummary(ctx, ep3.Episode.ID, "Added feature tests.", "L2_TEST: verified edge cases."); err != nil {
+	if _, err := service.PublishEpisodeSummary(ctx, ep3.Episode.ID, "Added feature tests.", "L2_TEST: verified edge cases.", CategoryRoutine); err != nil {
 		t.Fatal(err)
 	}
 
@@ -848,7 +848,7 @@ esac
 
 	// Pre-fold episode IDs are gone, so an in-flight PublishEpisodeSummary for a pre-fold ID fails cleanly
 	// with ErrNotFound instead of overwriting the folded Episode's L1/L2.
-	if _, err := service.PublishEpisodeSummary(ctx, ep3.Episode.ID, "Stale single-commit L1.", "Stale single-commit L2."); !errors.Is(err, ErrNotFound) {
+	if _, err := service.PublishEpisodeSummary(ctx, ep3.Episode.ID, "Stale single-commit L1.", "Stale single-commit L2.", CategoryChange); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("stale PublishEpisodeSummary(ep3) error = %v, want ErrNotFound", err)
 	}
 	folded, err := service.GetEpisode(ctx, foldedID)
@@ -856,6 +856,7 @@ esac
 		t.Fatal(err)
 	}
 	if folded.SummaryStatus != SummaryStatusPending ||
+		folded.Category != CategoryDecision ||
 		folded.L2 != "L2_FEAT: primary-feature-reason.\n\n---\n\nL2_SIMPLIFY: removed temp helper.\n\n---\n\nL2_TEST: verified edge cases." ||
 		folded.EntryCount != 12 {
 		t.Fatalf("folded episode = %#v", folded)
@@ -868,7 +869,7 @@ esac
 	}
 
 	// Unified re-summarization publishes cleanly onto the fresh folded ID.
-	if _, err := service.PublishEpisodeSummary(ctx, foldedID, "Unified PR #43 L1.", "Unified PR #43 L2."); err != nil {
+	if _, err := service.PublishEpisodeSummary(ctx, foldedID, "Unified PR #43 L1.", "Unified PR #43 L2.", CategoryDecision); err != nil {
 		t.Fatal(err)
 	}
 

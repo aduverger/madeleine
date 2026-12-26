@@ -162,6 +162,7 @@ func TestThreeTierVisibilityAntiEchoAndPendingFallback(t *testing.T) {
 		epTier2.Episode.ID,
 		"Smoothed webhook spikes with a token bucket limiter.",
 		"Detailed token bucket implementation brief.",
+		CategoryDecision,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -436,6 +437,7 @@ func TestSearchEpisodesRepoWideMatchesSummariesAndRespectsBranchVisibility(t *te
 		epLanded.Episode.ID,
 		"Added module a.",
 		"Chose idempotency-envelope-strategy to avoid duplicate billing.",
+		CategoryDecision,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -505,5 +507,229 @@ func TestSearchEpisodesRepoWideMatchesSummariesAndRespectsBranchVisibility(t *te
 	}
 	if histOnMain.TotalCount != 1 || len(histOnMain.Episodes) != 1 || histOnMain.Episodes[0].EpisodeID != epLanded.Episode.ID {
 		t.Fatalf("repo-wide history on main = %#v, want only landed episode %s", histOnMain, epLanded.Episode.ID)
+	}
+}
+
+func TestSelectContextEpisodesSalienceAndReservedSlots(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	makeEp := func(id string, hour int, cat EpisodeCategory) EpisodeSummary {
+		return EpisodeSummary{
+			EpisodeID: EpisodeID(id),
+			EndedAt:   base.Add(time.Duration(hour) * time.Hour),
+			Category:  cat,
+			Scope:     ScopeLanded,
+		}
+	}
+	idsOf := func(eps []EpisodeSummary) []string {
+		out := make([]string, len(eps))
+		for i, ep := range eps {
+			out[i] = string(ep.EpisodeID)
+		}
+		return out
+	}
+
+	cases := []struct {
+		name     string
+		eligible []EpisodeSummary
+		wantIDs  []string
+	}{
+		{
+			name:     "empty input",
+			eligible: nil,
+			wantIDs:  []string{},
+		},
+		{
+			name: "chore starvation preserves older incident and decision plus 3 newest changes",
+			eligible: []EpisodeSummary{
+				makeEp("r5", 13, CategoryRoutine),
+				makeEp("r4", 12, CategoryRoutine),
+				makeEp("r3", 11, CategoryRoutine),
+				makeEp("r2", 10, CategoryRoutine),
+				makeEp("r1", 9, CategoryRoutine),
+				makeEp("c4", 8, CategoryChange),
+				makeEp("c3", 7, CategoryChange),
+				makeEp("c2", 6, CategoryChange),
+				makeEp("c1", 5, CategoryChange),
+				makeEp("d1", 2, CategoryDecision),
+				makeEp("i1", 1, CategoryIncident),
+			},
+			wantIDs: []string{"c4", "c3", "c2", "d1", "i1"},
+		},
+		{
+			name: "zero-decision file stays strictly capped at base 5",
+			eligible: []EpisodeSummary{
+				makeEp("r1", 9, CategoryRoutine),
+				makeEp("c7", 8, CategoryChange),
+				makeEp("c6", 7, CategoryChange),
+				makeEp("c5", 6, CategoryChange),
+				makeEp("c4", 5, CategoryChange),
+				makeEp("c3", 4, CategoryChange),
+				makeEp("c2", 3, CategoryChange),
+				makeEp("c1", 2, CategoryChange),
+			},
+			wantIDs: []string{"c7", "c6", "c5", "c4", "c3"},
+		},
+		{
+			name: "hot multi-decision file expands to 4 salient plus 3 recent changes",
+			eligible: []EpisodeSummary{
+				makeEp("r2", 12, CategoryRoutine),
+				makeEp("r1", 11, CategoryRoutine),
+				makeEp("c4", 10, CategoryChange),
+				makeEp("c3", 9, CategoryChange),
+				makeEp("c2", 8, CategoryChange),
+				makeEp("c1", 7, CategoryChange),
+				makeEp("d5", 6, CategoryDecision),
+				makeEp("i4", 5, CategoryIncident),
+				makeEp("d3", 4, CategoryDecision),
+				makeEp("i2", 3, CategoryIncident),
+				makeEp("d1", 2, CategoryDecision),
+			},
+			wantIDs: []string{"c4", "c3", "c2", "d5", "i4", "d3", "i2"},
+		},
+		{
+			name: "pure salient history backfills up to ceiling 7 without routines",
+			eligible: []EpisodeSummary{
+				makeEp("r2", 10, CategoryRoutine),
+				makeEp("r1", 9, CategoryRoutine),
+				makeEp("i8", 8, CategoryIncident),
+				makeEp("d7", 7, CategoryDecision),
+				makeEp("i6", 6, CategoryIncident),
+				makeEp("d5", 5, CategoryDecision),
+				makeEp("i4", 4, CategoryIncident),
+				makeEp("d3", 3, CategoryDecision),
+				makeEp("i2", 2, CategoryIncident),
+				makeEp("d1", 1, CategoryDecision),
+			},
+			wantIDs: []string{"i8", "d7", "i6", "d5", "i4", "d3", "i2"},
+		},
+		{
+			name: "routine episodes backfill only up to base 5 when higher-priority pool is sparse",
+			eligible: []EpisodeSummary{
+				makeEp("r5", 7, CategoryRoutine),
+				makeEp("r4", 6, CategoryRoutine),
+				makeEp("r3", 5, CategoryRoutine),
+				makeEp("r2", 4, CategoryRoutine),
+				makeEp("r1", 3, CategoryRoutine),
+				makeEp("c1", 2, CategoryChange),
+				makeEp("i1", 1, CategoryIncident),
+			},
+			wantIDs: []string{"r5", "r4", "r3", "c1", "i1"},
+		},
+		{
+			name: "partial salient and single change backfills salient up to 6 without pulling routines",
+			eligible: []EpisodeSummary{
+				makeEp("r1", 8, CategoryRoutine),
+				makeEp("c1", 7, CategoryChange),
+				makeEp("d5", 6, CategoryDecision),
+				makeEp("i4", 5, CategoryIncident),
+				makeEp("d3", 4, CategoryDecision),
+				makeEp("i2", 3, CategoryIncident),
+				makeEp("d1", 2, CategoryDecision),
+			},
+			wantIDs: []string{"c1", "d5", "i4", "d3", "i2", "d1"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := idsOf(selectContextEpisodes(tc.eligible))
+			if fmt.Sprint(got) != fmt.Sprint(tc.wantIDs) {
+				t.Fatalf("selectContextEpisodes() = %v, want %v", got, tc.wantIDs)
+			}
+		})
+	}
+}
+
+func TestContextForPathSalienceSurvivesChoreStarvationWhileHistoryStaysChronological(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	repo := newTestGitRepository(t, "")
+	writeRepoFile(t, repo, "payout.go", "package payout\n")
+	prevSHA := commitRepo(t, repo, "base", "2026-01-01T00:00:00Z")
+
+	service, err := Open(ctx, Options{Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	type spec struct {
+		cat  EpisodeCategory
+		note string
+	}
+	specs := []spec{
+		{CategoryIncident, "SEV-1: do not parallelize payout dispatch."},
+		{CategoryDecision, "Policy: max 10 items per batch."},
+		{CategoryChange, "Added idempotency key."},
+		{CategoryChange, "Added retry metrics."},
+		{CategoryChange, "Added currency check."},
+		{CategoryChange, "Added timeout flag."},
+		{CategoryRoutine, "Formatted imports."},
+		{CategoryRoutine, "Renamed local var."},
+		{CategoryRoutine, "Updated doc comment."},
+		{CategoryRoutine, "Cleaned lint warning."},
+		{CategoryRoutine, "Sorted struct fields."},
+	}
+
+	baseTime := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
+	ids := make([]EpisodeID, len(specs))
+	for i, sp := range specs {
+		writeRepoFile(t, repo, "payout.go", fmt.Sprintf("package payout\nconst Step = %d\n", i))
+		ts := baseTime.Add(time.Duration(i) * time.Hour)
+		nextSHA := commitRepo(t, repo, fmt.Sprintf("commit %d", i), ts.Format(time.RFC3339))
+		res, err := service.ObserveTurn(ctx, ObserveTurnRequest{
+			ConversationKey: ConversationKey{Harness: HarnessAGY, ExternalID: fmt.Sprintf("conv-%d", i)},
+			Worktrees:       []TurnWorktree{{RepositoryRoot: repo, PreviousHead: prevSHA}},
+			Slice: &TurnSlice{
+				BoundaryCursor: "b1",
+				Entries:        sampleEntries(sp.note),
+				Files:          []EpisodeFileInput{{RepositoryRoot: repo, Path: "payout.go"}},
+				EndedAt:        ts,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.PublishEpisodeSummary(ctx, res.Episode.ID, sp.note, "Detailed brief: "+sp.note, sp.cat); err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = res.Episode.ID
+		prevSHA = nextSHA
+	}
+
+	setOriginHead(t, repo, "main", prevSHA)
+	if _, err := service.ReconcileRepository(ctx, repo, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	fc, err := service.ContextForPath(ctx, ContextRequest{RepositoryRoot: repo, Path: "payout.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expect 2 salient (ids[0], ids[1]) + 3 newest changes (ids[5], ids[4], ids[3]), sorted newest-first;
+	// 5 routines + 1 older change are hidden (HiddenCount = 6).
+	wantCtx := []EpisodeID{ids[5], ids[4], ids[3], ids[1], ids[0]}
+	if len(fc.Episodes) != len(wantCtx) || fc.HiddenCount != 6 {
+		t.Fatalf("ContextForPath len=%d HiddenCount=%d, want 5 and 6 (%#v)", len(fc.Episodes), fc.HiddenCount, fc.Episodes)
+	}
+	for i, want := range wantCtx {
+		if fc.Episodes[i].EpisodeID != want {
+			t.Fatalf("fc.Episodes[%d] = %s (%s), want %s", i, fc.Episodes[i].EpisodeID, fc.Episodes[i].Category, want)
+		}
+	}
+	if fc.Episodes[3].Category != CategoryDecision || fc.Episodes[4].Category != CategoryIncident {
+		t.Fatalf("salient categories = (%q, %q), want (decision, incident)", fc.Episodes[3].Category, fc.Episodes[4].Category)
+	}
+
+	// HistoryEpisodes remains strictly chronological (newest routine first, oldest incident last).
+	hist, err := service.HistoryEpisodes(ctx, HistoryRequest{RepositoryRoot: repo, Path: "payout.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hist.TotalCount != len(specs) || hist.Episodes[0].EpisodeID != ids[len(ids)-1] || hist.Episodes[len(ids)-1].EpisodeID != ids[0] {
+		t.Fatalf("HistoryEpisodes not strictly chronological: first=%s last=%s", hist.Episodes[0].EpisodeID, hist.Episodes[len(hist.Episodes)-1].EpisodeID)
 	}
 }

@@ -10,7 +10,7 @@ type BuildInfo struct {
 
 === internal/format ===
 func BuildSummaryPrompt(pending madeleine.PendingEpisode) string
-func ParseSummary(raw []byte) (string, string, error)
+func ParseSummary(raw []byte) (string, string, madeleine.EpisodeCategory, error)
 func RenderContext(contexts []madeleine.FileContext) string
 func RenderEpisode(episode madeleine.Episode) string
 func RenderHistory(result madeleine.HistoryResult) string
@@ -77,6 +77,10 @@ type SummarizeResult struct {
 }
 
 === internal/madeleine ===
+const CategoryChange EpisodeCategory = "change"
+const CategoryDecision EpisodeCategory = "decision"
+const CategoryIncident EpisodeCategory = "incident"
+const CategoryRoutine EpisodeCategory = "routine"
 const HarnessAGY Harness = "agy"
 const HarnessPi Harness = "pi"
 const ScopeBranch VisibilityScope = "branch"
@@ -123,6 +127,7 @@ type Episode struct {
 	BoundaryCursor  string                `json:"boundary_cursor"`
 	CompactionEpoch int                   `json:"compaction_epoch"`
 	SummaryStatus   SummaryStatus         `json:"summary_status"`
+	Category        EpisodeCategory       `json:"category"`
 	L1              string                `json:"l1,omitempty"`
 	L2              string                `json:"l2,omitempty"`
 	Files           []EpisodeFileDetail   `json:"files"`
@@ -133,6 +138,7 @@ type Episode struct {
 	CreatedAt       time.Time             `json:"created_at"`
 	PublishedAt     *time.Time            `json:"published_at,omitempty"`
 }
+type EpisodeCategory string
 type EpisodeCommitDetail struct {
 	RepositoryLabel string `json:"repository_label,omitempty"`
 	OriginalSHA     string `json:"original_sha"`
@@ -156,6 +162,7 @@ type EpisodeSummary struct {
 	EndedAt       time.Time       `json:"ended_at"`
 	Harness       Harness         `json:"harness"`
 	SummaryStatus SummaryStatus   `json:"summary_status"`
+	Category      EpisodeCategory `json:"category"`
 	Scope         VisibilityScope `json:"scope"`
 	L1            string          `json:"l1"`
 }
@@ -242,7 +249,7 @@ type Service struct {
     func (s *Service) ListConversationBoundaries(ctx context.Context, key ConversationKey) ([]string, error)
     func (s *Service) ListPendingEpisodes(ctx context.Context, limit int) ([]PendingEpisode, error)
     func (s *Service) ObserveTurn(ctx context.Context, request ObserveTurnRequest) (ObserveTurnResult, error)
-    func (s *Service) PublishEpisodeSummary(ctx context.Context, episodeID EpisodeID, l1, l2 string) (Episode, error)
+    func (s *Service) PublishEpisodeSummary(ctx context.Context, episodeID EpisodeID, l1, l2 string, category EpisodeCategory) (Episode, error)
     func (s *Service) ReconcileRepository(ctx context.Context, repositoryRoot string, batchLimit int) (ReconcileResult, error)
     func (s *Service) RecordCheckpoint(ctx context.Context, request RecordCheckpointRequest) (RecordCheckpointResult, error)
     func (s *Service) SchemaVersion(ctx context.Context) (int, error)
@@ -338,11 +345,10 @@ type DB struct {
 }
     func (db *DB) Close() error
     func (db *DB) CommitsForEpisodesInRepo(ctx context.Context, repositoryID string, episodeIDs []string) (map[string][]EpisodeCommitRecord, error)
-    func (db *DB) CountLandedEpisodesForPath(ctx context.Context, repositoryID, path string, excludeConversationID string, excludeCompactionEpoch int) (int, error)
     func (db *DB) FindConversation(ctx context.Context, harness, externalID string) (ConversationRecord, bool, error)
     func (db *DB) FindRepositoryIDByAlias(ctx context.Context, kind, value string) (string, bool, error)
     func (db *DB) GetEpisode(ctx context.Context, episodeID string) (EpisodeRecord, bool, error)
-    func (db *DB) LandedEpisodesForPath(ctx context.Context, repositoryID, path string, excludeConversationID string, excludeCompactionEpoch int, limit int) ([]PathEpisodeCandidate, error)
+    func (db *DB) LandedEpisodesForPath(ctx context.Context, repositoryID, path string, excludeConversationID string, excludeCompactionEpoch int) ([]PathEpisodeCandidate, error)
     func (db *DB) LandedEpisodesForRepo(ctx context.Context, repositoryID string, excludeConversationID string, excludeCompactionEpoch int) ([]PathEpisodeCandidate, error)
     func (db *DB) ListConversationBoundaries(ctx context.Context, harness, externalID string) ([]string, error)
     func (db *DB) ListPendingEpisodes(ctx context.Context, limit int) ([]PendingEpisodeRecord, error)
@@ -392,6 +398,7 @@ type EpisodeRecord struct {
 	BoundaryCursor  string
 	CompactionEpoch int
 	SummaryStatus   string
+	Category        string
 	L1              *string
 	L2              *string
 	StartedAt       time.Time
@@ -413,6 +420,7 @@ type PathEpisodeCandidate struct {
 	CompactionEpoch int
 	Harness         string
 	SummaryStatus   string
+	Category        string
 	L1              *string
 	EndedAt         time.Time
 	Landed          bool
@@ -450,7 +458,7 @@ type Tx struct {
     func (tx *Tx) ListUnlandedCommitsForRepo(ctx context.Context, repositoryID string) ([]EpisodeCommitRecord, error)
     func (tx *Tx) MarkCommitChecked(ctx context.Context, commitID int64, checkedAt time.Time) error
     func (tx *Tx) MarkCommitLanded(ctx context.Context, commitID int64, episodeID, repositoryID, landedSHA string, changedPaths []string, checkedAt time.Time) error
-    func (tx *Tx) PublishEpisodeSummary(ctx context.Context, episodeID, l1, l2 string, publishedAt time.Time) (bool, error)
+    func (tx *Tx) PublishEpisodeSummary(ctx context.Context, episodeID, l1, l2, category string, publishedAt time.Time) (bool, error)
     func (tx *Tx) SaveEpisode(ctx context.Context, record EpisodeRecord, entries []EpisodeEntryRecord, files []EpisodeFileRecord, commits []EpisodeCommitRecord) error
     func (tx *Tx) UpdateCommitCurrentSHA(ctx context.Context, commitID int64, newSHA, newPatchID, newBranch string) error
     func (tx *Tx) UpsertConversation(ctx context.Context, newID, harness, externalID string, now time.Time) (ConversationRecord, error)

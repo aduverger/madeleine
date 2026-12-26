@@ -37,6 +37,7 @@ agent reads a file
 1. **Conversation** — a harness-owned thread keyed by `(harness, external_id)` (Pi session UUID; AGY `conversationId`). Spans any number of repositories and tracks a monotonic `compaction_epoch`.
 2. **Episode** — one bounded interval of agent work within a Conversation. Owns:
    - `summary_status`: `pending | published`
+   - `category`: `incident | decision | change | routine` (defaults to `change` while pending; classified by the summarizer LLM alongside L1/L2)
    - `l1` (nullable while pending; ≤400 Unicode characters focused on *why*, constraints, and gotchas)
    - `l2` (nullable while pending; ~300–600 token implementation brief)
    - `compaction_epoch` and opaque harness `boundary_cursor`
@@ -48,10 +49,10 @@ agent reads a file
 
 ### Progressive Disclosure (3 Levels)
 
-1. **L1 (automatic on exact path read):** 1–2 sentences explaining *why* the change was made, plus `episode_id`, date, and scope badge (`[branch]` / `[session]` when not yet landed). If an Episode is read in the ~1–2 s window while its summary is still `pending`, L1 renders immediately using its commit subject(s) as a zero-latency fallback.
-2. **L2 (`madeleine_episode { episode_id }`):** Longer implementation brief covering goal, decisions and rationale, rejected alternatives, tests, and caveats—plus commit SHAs/messages, timestamps, harness, modified paths grouped by repository, and transcript turn count.
+1. **L1 (automatic on exact path read):** 1–2 sentences explaining *why* the change was made, plus `episode_id`, date, and salience/scope badges (`[incident]` / `[decision]` for high-salience invariants; `[branch]` / `[session]` when not yet landed). If an Episode is read in the ~1–2 s window while its summary is still `pending`, L1 renders immediately using its commit subject(s) as a zero-latency fallback.
+2. **L2 (`madeleine_episode { episode_id }`):** Longer implementation brief covering goal, decisions and rationale, rejected alternatives, tests, and caveats—plus category, commit SHAs/messages, timestamps, harness, modified paths grouped by repository, and transcript turn count.
 3. **History & Transcript (`madeleine_history { path?, repository_root?, offset? }`, `madeleine_transcript { episode_id, query?, offset? }`, and `madeleine_search { query, path?, repository_root? }`):**
-   - `madeleine_history` lists all currently eligible Episodes chronologically (newest first) with their L1 summaries and offset pagination, optionally scoped to an exact file path—allowing keyword-free browsing beyond the top-5 read-time cap or across a whole repository.
+   - `madeleine_history` lists all currently eligible Episodes chronologically (newest first) with their L1 summaries, scope, and category plus offset pagination, optionally scoped to an exact file path—allowing keyword-free browsing beyond the read-time cap or across a whole repository.
    - Verbatim sanitized entries (`user`, `assistant`, `branch_summary`, `mutation`, `commit`): with `query`, `madeleine_transcript` uses SQLite FTS5 to return matching entries plus ±1 neighboring entry for local context; without `query`, it returns stable position-based pages bounded by entry count and output size.
    - `madeleine_search` runs FTS5 across both synthesized L1/L2 summaries (`episodes_fts`) and verbatim transcripts (`episode_entries_fts`) for all *currently eligible* Episodes in a repository, optionally scoped to an exact file path.
 
@@ -130,7 +131,7 @@ When an agent reads exact `(repository_id, path)` inside Conversation `V` at `co
 4. Agent resumes with a small context window and re-reads `A`. Because `C1` is an ancestor of `HEAD` (Tier 2) and `E1.compaction_epoch < E + 1`, Madeleine immediately injects `E1`'s L1 (falling back to `C1`'s subject if read before the ~1–2 s summary finishes) and allows drilling into `E1`'s L2 or FTS5 Transcript.
 5. If a harness compacts *without* committing first, Madeleine creates uncommitted Episode `E1` (Tier 1) from the evicted slice; if a later commit in the same Conversation touches those files, `C1` attaches retroactively to `E1` so it graduates cleanly to Tier 2 and Tier 3.
 
-**Deduplication & top-5 cap:** Injection deduplication is kept per compaction epoch and keyed by `episode_id` (in-memory in Pi; per-conversation state file in AGY). `ContextForPath` serves a single path, selects at most the **5 newest eligible Episodes** ordered by `ended_at DESC, id DESC`, records `HiddenCount` for any older eligible Episodes beyond the top-5 cap (computed before `exclude_episode_ids`), and then filters out `exclude_episode_ids`—preventing repeated reads of the same file from trickling out older Episodes beyond the L1 cap while surfacing an overflow hint (`+N older episodes not shown`) when older history exists. Compaction clears the seen set.
+**Deduplication & salience-ranked selection:** Injection deduplication is kept per compaction epoch and keyed by `episode_id` (in-memory in Pi; per-conversation state file in AGY). `ContextForPath` serves a single path, partitions eligible Episodes into `salient` (`incident` / `decision`), `recentChanges` (`change` or default `pending`), and `routine` (demoted mechanical maintenance), reserves up to **4 salient + 3 recent** slots (backfilling unused salient slots up to a ceiling of **7**, while keeping 0-decision files and `routine` backfills strictly capped at **5**), and sorts the final selection chronologically (`ended_at DESC, id DESC`). `HiddenCount` counts all unselected eligible Episodes (computed before `exclude_episode_ids`) and surfaces an overflow hint (`+N more episodes not shown`) without trickling out hidden Episodes on repeated reads. Compaction clears the seen set.
 
 **Stateless MCP scope for `madeleine_history` and `madeleine_search`:** `madeleine mcp` is intentionally stateless and conversation-agnostic, so `madeleine_history` and `madeleine_search` invoked over MCP query Tier 3 (landed) and Tier 2 (branch-local) Episodes without requiring a `conversation_key`. Harnesses with native session state (such as Pi's `madeleine_history` and `madeleine_search` tools) pass `conversation_key` so same-session Tier 1 uncommitted Episodes are also included.
 
@@ -143,7 +144,7 @@ When an agent reads exact `(repository_id, path)` inside Conversation `V` at `co
 - **Empty / throwaway runs:** Sessions that never compact and never commit create no Episode and incur zero LLM calls.
 
 ### Summarization Input, Prompt & Model Selection
-- **Input & Prompt (owned canonically by `internal/format`):** `format.BuildSummaryPrompt` formats modified files, observed commits, any prior `L2` briefs from folded Episodes (included in full), and the sanitized Episode transcript bounded to 48 KiB with 70/30 head+tail UTF-8 truncation, and explicitly asks for **why** (intent, architectural rationale, non-obvious invariants, rejected alternatives, caveats, and tests)—not restating what the code diff already shows. `format.ParseSummary` enforces strict JSON `{ "l1": "...", "l2": "..." }` with `l1` ≤ 400 Unicode characters. Over Protocol v5 RPC, `episode.list_pending` returns `{ episode_id, prompt }` and `episode.publish` accepts `{ episode_id, raw_response }` so TypeScript harnesses never duplicate prompt construction or JSON validation.
+- **Input & Prompt (owned canonically by `internal/format`):** `format.BuildSummaryPrompt` formats modified files, observed commits, any prior `L2` briefs from folded Episodes (included in full), and the sanitized Episode transcript bounded to 48 KiB with 70/30 head+tail UTF-8 truncation, and explicitly asks for **why** (intent, architectural rationale, non-obvious invariants, rejected alternatives, caveats, and tests)—not restating what the code diff already shows. `format.ParseSummary` enforces strict JSON `{ "l1": "...", "l2": "...", "category": "incident|decision|change|routine" }` with `l1` ≤ 400 Unicode characters. Over Protocol v5 RPC, `episode.list_pending` returns `{ episode_id, prompt }` and `episode.publish` accepts `{ episode_id, raw_response }` so TypeScript harnesses never duplicate prompt construction or JSON validation.
 - **Model selection (fast/mid tier, uncached sanitized slice beats cached frontier full context by ~10×):**
   - Explicit override: `MADELEINE_SUMMARY_MODEL` (respected by all harnesses).
   - **AGY:** Default `gemini-helium-low` via detached one-shot `madeleine summarize --harness agy` (file-locked single writer, exits immediately when the pending queue is empty—not a daemon), invoking:
@@ -157,7 +158,7 @@ When an agent reads exact `(repository_id, path)` inside Conversation `V` at `co
 
 Single user-global SQLite database (`modernc.org/sqlite`, WAL mode, `foreign_keys=ON`, 5000 ms busy timeout, 4 connections). On startup, `Open` checks `PRAGMA journal_mode` read-only first and only executes `PRAGMA journal_mode = WAL` if not already WAL, eliminating write-lock contention on concurrent reads.
 
-Pre-v1 schema (`internal/store/migrations/001_init.sql`, `002_episodes_fts.sql`):
+Pre-v1 schema (`internal/store/migrations/001_init.sql`, `002_episodes_fts.sql`, `003_episode_category.sql`):
 
 ```sql
 repositories (
@@ -189,6 +190,7 @@ episodes (
     boundary_cursor TEXT NOT NULL,
     compaction_epoch INTEGER NOT NULL DEFAULT 0,
     summary_status TEXT NOT NULL CHECK(summary_status IN ('pending', 'published')),
+    category TEXT NOT NULL DEFAULT 'change' CHECK(category IN ('incident', 'decision', 'change', 'routine')),
     l1 TEXT,
     l2 TEXT,
     started_at TEXT NOT NULL,

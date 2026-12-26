@@ -61,12 +61,20 @@ func (s *Service) ListPendingEpisodes(ctx context.Context, limit int) ([]Pending
 	return result, nil
 }
 
-func (s *Service) PublishEpisodeSummary(ctx context.Context, episodeID EpisodeID, l1, l2 string) (Episode, error) {
+func (s *Service) PublishEpisodeSummary(
+	ctx context.Context,
+	episodeID EpisodeID,
+	l1, l2 string,
+	category EpisodeCategory,
+) (Episode, error) {
 	if strings.TrimSpace(string(episodeID)) == "" {
 		return Episode{}, wrapError("publish Episode summary", "", ErrInvalidState)
 	}
 	l1, l2, err := validateEpisodeSummaries(l1, l2)
 	if err != nil {
+		return Episode{}, wrapError("publish Episode summary", string(episodeID), err)
+	}
+	if err := validateEpisodeCategory(category); err != nil {
 		return Episode{}, wrapError("publish Episode summary", string(episodeID), err)
 	}
 
@@ -89,7 +97,7 @@ func (s *Service) PublishEpisodeSummary(ctx context.Context, episodeID EpisodeID
 			if existing.L2 != nil {
 				existingL2 = *existing.L2
 			}
-			if existingL1 == l1 && existingL2 == l2 {
+			if existingL1 == l1 && existingL2 == l2 && EpisodeCategory(existing.Category) == category {
 				updatedRecord = existing
 				return nil
 			}
@@ -97,7 +105,7 @@ func (s *Service) PublishEpisodeSummary(ctx context.Context, episodeID EpisodeID
 		}
 
 		now := nowUTC()
-		published, err := transaction.PublishEpisodeSummary(ctx, string(episodeID), l1, l2, now)
+		published, err := transaction.PublishEpisodeSummary(ctx, string(episodeID), l1, l2, string(category), now)
 		if err != nil {
 			return err
 		}
@@ -106,6 +114,7 @@ func (s *Service) PublishEpisodeSummary(ctx context.Context, episodeID EpisodeID
 		}
 
 		existing.SummaryStatus = string(SummaryStatusPublished)
+		existing.Category = string(category)
 		existing.L1 = &l1
 		existing.L2 = &l2
 		existing.PublishedAt = &now
@@ -121,6 +130,23 @@ func (s *Service) PublishEpisodeSummary(ctx context.Context, episodeID EpisodeID
 		return Episode{}, wrapError("publish Episode summary", string(episodeID), err)
 	}
 	return episodeFromRecord(updatedRecord, labels), nil
+}
+
+func validateEpisodeCategory(category EpisodeCategory) error {
+	switch category {
+	case CategoryIncident, CategoryDecision, CategoryChange, CategoryRoutine:
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid Episode category %q", ErrInvalidState, category)
+	}
+}
+
+func normalizeStoredCategory(raw string) EpisodeCategory {
+	cat := EpisodeCategory(raw)
+	if validateEpisodeCategory(cat) == nil {
+		return cat
+	}
+	return CategoryChange
 }
 
 func validateEpisodeSummaries(l1, l2 string) (string, string, error) {
@@ -189,6 +215,7 @@ func episodeFromRecord(record store.EpisodeRecord, labels map[string]string) Epi
 		BoundaryCursor:  record.BoundaryCursor,
 		CompactionEpoch: record.CompactionEpoch,
 		SummaryStatus:   SummaryStatus(record.SummaryStatus),
+		Category:        normalizeStoredCategory(record.Category),
 		L1:              l1,
 		L2:              l2,
 		Files:           files,

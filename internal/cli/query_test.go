@@ -54,6 +54,7 @@ func TestCLIQueryCommands(t *testing.T) {
 		created.Episode.ID,
 		"Added jittered backoff for worker retries.",
 		"Rejected fixed-delay retries because of thundering-herd-rationale.",
+		madeleine.CategoryDecision,
 	); err != nil {
 		_ = service.Close()
 		t.Fatal(err)

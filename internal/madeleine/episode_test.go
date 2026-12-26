@@ -112,9 +112,14 @@ func TestObserveTurnPublishListAndMultiRepoWorkspace(t *testing.T) {
 
 	// Validation errors on publish.
 	if _, err := service.PublishEpisodeSummary(
-		ctx, first.Episode.ID, strings.Repeat("a", maxL1Characters+1), "Valid L2",
+		ctx, first.Episode.ID, strings.Repeat("a", maxL1Characters+1), "Valid L2", CategoryChange,
 	); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("oversized L1 error = %v, want ErrInvalidState", err)
+	}
+	if _, err := service.PublishEpisodeSummary(
+		ctx, first.Episode.ID, "Valid L1", "Valid L2", EpisodeCategory("bogus"),
+	); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("invalid category error = %v, want ErrInvalidState", err)
 	}
 
 	// Publish summary.
@@ -123,27 +128,38 @@ func TestObserveTurnPublishListAndMultiRepoWorkspace(t *testing.T) {
 		first.Episode.ID,
 		"Aligned wire contract across repo A and repo B.",
 		"Detailed rationale for strict schema versioning across both repos.",
+		CategoryDecision,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if published.SummaryStatus != SummaryStatusPublished {
+	if published.SummaryStatus != SummaryStatusPublished || published.Category != CategoryDecision {
 		t.Fatalf("published = %#v", published)
 	}
 
-	// Idempotent publish with identical summaries succeeds; different summaries return ErrConflict.
+	// Idempotent publish with identical summaries and category succeeds; different summaries or category return ErrConflict.
 	if _, err := service.PublishEpisodeSummary(
 		ctx,
 		first.Episode.ID,
 		"Aligned wire contract across repo A and repo B.",
 		"Detailed rationale for strict schema versioning across both repos.",
+		CategoryDecision,
 	); err != nil {
 		t.Fatalf("idempotent publish: %v", err)
 	}
 	if _, err := service.PublishEpisodeSummary(
-		ctx, first.Episode.ID, "Different L1", "Different L2",
+		ctx, first.Episode.ID, "Different L1", "Different L2", CategoryDecision,
 	); !errors.Is(err, ErrConflict) {
 		t.Fatalf("conflicting publish error = %v, want ErrConflict", err)
+	}
+	if _, err := service.PublishEpisodeSummary(
+		ctx,
+		first.Episode.ID,
+		"Aligned wire contract across repo A and repo B.",
+		"Detailed rationale for strict schema versioning across both repos.",
+		CategoryIncident,
+	); !errors.Is(err, ErrConflict) {
+		t.Fatalf("conflicting category publish error = %v, want ErrConflict", err)
 	}
 
 	// Land only repo A; repo B stays unlanded.

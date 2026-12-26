@@ -64,6 +64,7 @@ type EpisodeRecord struct {
 	BoundaryCursor  string
 	CompactionEpoch int
 	SummaryStatus   string
+	Category        string
 	L1              *string
 	L2              *string
 	StartedAt       time.Time
@@ -86,6 +87,7 @@ type PathEpisodeCandidate struct {
 	CompactionEpoch int
 	Harness         string
 	SummaryStatus   string
+	Category        string
 	L1              *string
 	EndedAt         time.Time
 	Landed          bool

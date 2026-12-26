@@ -71,7 +71,7 @@ describe("summary model selection and queue", () => {
       },
     };
 
-    const rawJSON = JSON.stringify({ l1: "Fixed race.", l2: "Brief." });
+    const rawJSON = JSON.stringify({ l1: "Fixed race.", l2: "Brief.", category: "incident" });
     const model = fakeModel("anthropic", "claude-sonnet-4");
     const ctx = {
       model,
@@ -145,7 +145,7 @@ describe("summary model selection and queue", () => {
           return {
             role: "assistant",
             stopReason: "stop",
-            content: [{ type: "text", text: JSON.stringify({ l1: "Fixed after retry.", l2: "Brief." }) }],
+            content: [{ type: "text", text: JSON.stringify({ l1: "Fixed after retry.", l2: "Brief.", category: "change" }) }],
           };
         },
       },

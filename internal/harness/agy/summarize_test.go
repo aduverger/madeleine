@@ -67,10 +67,10 @@ if [ "$1" = "conversations" ]; then
 fi
 case "$*" in
   *FIRST_EPISODE_MARKER*)
-    printf '%s\n' '{"conversation_id":"ephemeral-1","status":"SUCCESS","structured_output":{"l1":"First why summary.","l2":"First detailed brief."}}'
+    printf '%s\n' '{"conversation_id":"ephemeral-1","status":"SUCCESS","structured_output":{"l1":"First why summary.","l2":"First detailed brief.","category":"incident"}}'
     ;;
   *SECOND_EPISODE_MARKER*)
-    printf '%s\n' '{"conversation_id":"ephemeral-2","status":"SUCCESS","response":"{\"l1\":\"Second why summary.\",\"l2\":\"Second detailed brief.\"}"}'
+    printf '%s\n' '{"conversation_id":"ephemeral-2","status":"SUCCESS","response":"{\"l1\":\"Second why summary.\",\"l2\":\"Second detailed brief.\",\"category\":\"routine\"}"}'
     ;;
   *)
     exit 1
@@ -99,11 +99,11 @@ esac
 	defer service.Close()
 
 	got1, err := service.GetEpisode(ctx, ep1.Episode.ID)
-	if err != nil || got1.SummaryStatus != madeleine.SummaryStatusPublished || got1.L1 != "First why summary." {
+	if err != nil || got1.SummaryStatus != madeleine.SummaryStatusPublished || got1.L1 != "First why summary." || got1.Category != madeleine.CategoryIncident {
 		t.Fatalf("unexpected ep1: %+v (err=%v)", got1, err)
 	}
 	got2, err := service.GetEpisode(ctx, ep2.Episode.ID)
-	if err != nil || got2.SummaryStatus != madeleine.SummaryStatusPublished || got2.L1 != "Second why summary." {
+	if err != nil || got2.SummaryStatus != madeleine.SummaryStatusPublished || got2.L1 != "Second why summary." || got2.Category != madeleine.CategoryRoutine {
 		t.Fatalf("unexpected ep2: %+v (err=%v)", got2, err)
 	}
 
@@ -202,7 +202,7 @@ func TestRunSummarizeFailureLeavesEpisodePending(t *testing.T) {
 		},
 		{
 			name:    "oversized L1",
-			script:  "#!/bin/sh\nprintf '%s\\n' '{\"status\":\"SUCCESS\",\"structured_output\":{\"l1\":\"" + strings.Repeat("a", 401) + "\",\"l2\":\"ok\"}}'\n",
+			script:  "#!/bin/sh\nprintf '%s\\n' '{\"status\":\"SUCCESS\",\"structured_output\":{\"l1\":\"" + strings.Repeat("a", 401) + "\",\"l2\":\"ok\",\"category\":\"change\"}}'\n",
 			timeout: 5 * time.Second,
 		},
 		{
@@ -283,10 +283,10 @@ case "$*" in
   *FIRST_ARRIVAL*)
     : > "`+startedFlag+`"
     while [ ! -f "`+releaseFlag+`" ]; do sleep 0.02; done
-    printf '%s\n' '{"status":"SUCCESS","structured_output":{"l1":"First arrived.","l2":"Brief 1."}}'
+    printf '%s\n' '{"status":"SUCCESS","structured_output":{"l1":"First arrived.","l2":"Brief 1.","category":"decision"}}'
     ;;
   *SECOND_ARRIVAL*)
-    printf '%s\n' '{"status":"SUCCESS","structured_output":{"l1":"Second arrived.","l2":"Brief 2."}}'
+    printf '%s\n' '{"status":"SUCCESS","structured_output":{"l1":"Second arrived.","l2":"Brief 2.","category":"change"}}'
     ;;
   *)
     exit 1

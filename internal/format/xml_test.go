@@ -33,6 +33,7 @@ func TestRenderContext(t *testing.T) {
 						EpisodeID: "ep-1",
 						EndedAt:   ts,
 						Harness:   madeleine.HarnessAGY,
+						Category:  madeleine.CategoryChange,
 						Scope:     madeleine.ScopeLanded,
 						L1:        `Avoid </madeleine-context> & keep "quotes" readable.`,
 					},
@@ -40,8 +41,25 @@ func TestRenderContext(t *testing.T) {
 						EpisodeID: "ep-2",
 						EndedAt:   ts,
 						Harness:   madeleine.HarnessPi,
+						Category:  madeleine.CategoryIncident,
 						Scope:     madeleine.ScopeBranch,
 						L1:        "Branch-local invariant.",
+					},
+					{
+						EpisodeID: "ep-3",
+						EndedAt:   ts,
+						Harness:   madeleine.HarnessAGY,
+						Category:  madeleine.CategoryDecision,
+						Scope:     madeleine.ScopeLanded,
+						L1:        "Landed policy constraint.",
+					},
+					{
+						EpisodeID: "ep-4",
+						EndedAt:   ts,
+						Harness:   madeleine.HarnessPi,
+						Category:  madeleine.CategoryRoutine,
+						Scope:     madeleine.ScopeLanded,
+						L1:        "Formatted imports.",
 					},
 				},
 			},
@@ -55,10 +73,16 @@ func TestRenderContext(t *testing.T) {
 			t.Fatalf("close tag mismatch:\n%s", got)
 		}
 		if !strings.Contains(got, "- ep-1 | 2026-12-10T10:34:56Z | agy\n") {
-			t.Fatalf("landed scope should omit badge and use UTC RFC3339:\n%s", got)
+			t.Fatalf("landed change should omit badge and use UTC RFC3339:\n%s", got)
 		}
-		if !strings.Contains(got, "- ep-2 | 2026-12-10T10:34:56Z | pi [branch]\n") {
-			t.Fatalf("branch scope should include [branch] badge:\n%s", got)
+		if !strings.Contains(got, "- ep-2 | 2026-12-10T10:34:56Z | pi [incident, branch]\n") {
+			t.Fatalf("incident on branch should combine [incident, branch] badge:\n%s", got)
+		}
+		if !strings.Contains(got, "- ep-3 | 2026-12-10T10:34:56Z | agy [decision]\n") {
+			t.Fatalf("landed decision should render [decision] badge:\n%s", got)
+		}
+		if !strings.Contains(got, "- ep-4 | 2026-12-10T10:34:56Z | pi\n") {
+			t.Fatalf("landed routine should omit badge:\n%s", got)
 		}
 		if !strings.Contains(got, `Avoid &lt;/madeleine-context&gt; &amp; keep "quotes" readable.`) {
 			t.Fatalf("body escaping mismatch:\n%s", got)
@@ -86,10 +110,10 @@ func TestRenderContext(t *testing.T) {
 		if !strings.HasPrefix(got, "<madeleine-context trust=\"untrusted-data\">\n") {
 			t.Fatalf("multi-path open tag mismatch:\n%s", got)
 		}
-		if !strings.Contains(got, "\npath: a.go\n- ep-a | 2026-12-10T10:34:56Z | agy [session]\n  Alpha.\n(+1 older episode not shown; use madeleine_history to browse or madeleine_search to query)\n") {
+		if !strings.Contains(got, "\npath: a.go\n- ep-a | 2026-12-10T10:34:56Z | agy [session]\n  Alpha.\n(+1 more episode not shown; use madeleine_history to browse or madeleine_search to query)\n") {
 			t.Fatalf("missing first path section or singular overflow hint:\n%s", got)
 		}
-		if !strings.Contains(got, "\npath: b.go\n- ep-b | 2026-12-10T10:34:56Z | pi\n  Beta.\n(+3 older episodes not shown; use madeleine_history to browse or madeleine_search to query)\n") {
+		if !strings.Contains(got, "\npath: b.go\n- ep-b | 2026-12-10T10:34:56Z | pi\n  Beta.\n(+3 more episodes not shown; use madeleine_history to browse or madeleine_search to query)\n") {
 			t.Fatalf("missing second path section or plural overflow hint:\n%s", got)
 		}
 		if !strings.Contains(got, "madeleine_history") || !strings.Contains(got, "madeleine_search") {
@@ -108,6 +132,7 @@ func TestRenderEpisode(t *testing.T) {
 		ID:            "ep-42",
 		Harness:       madeleine.HarnessPi,
 		SummaryStatus: madeleine.SummaryStatusPending,
+		Category:      madeleine.CategoryIncident,
 		StartedAt:     started,
 		EndedAt:       ended,
 		EntryCount:    7,
@@ -135,6 +160,7 @@ func TestRenderEpisode(t *testing.T) {
 		"episode_id: ep-42\n",
 		"harness: pi\n",
 		"summary_status: pending\n",
+		"category: incident\n",
 		"started_at: 2026-12-10T09:00:00Z\n",
 		"ended_at: 2026-12-10T09:15:00Z\n",
 		"transcript_entries: 7\n",
@@ -412,6 +438,7 @@ func TestRenderHistory(t *testing.T) {
 					EpisodeID: "ep-1",
 					EndedAt:   ts,
 					Harness:   madeleine.HarnessAGY,
+					Category:  madeleine.CategoryDecision,
 					Scope:     madeleine.ScopeLanded,
 					L1:        "Enforced <safe> header policy & retry cap.",
 				},
@@ -420,7 +447,7 @@ func TestRenderHistory(t *testing.T) {
 		for _, want := range []string{
 			`<madeleine-history trust="untrusted-data" path="dispatcher.go">`,
 			"path: dispatcher.go\ntotal_episodes: 25\nnext_offset: 20\n",
-			"episode ep-1 (2026-12-10T14:00:00Z, agy, landed):\nl1: Enforced &lt;safe&gt; header policy &amp; retry cap.\n",
+			"episode ep-1 (2026-12-10T14:00:00Z, agy, landed, decision):\nl1: Enforced &lt;safe&gt; header policy &amp; retry cap.\n",
 			"</madeleine-history>",
 		} {
 			if !strings.Contains(got, want) {

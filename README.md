@@ -62,9 +62,11 @@ Madeleine has two product objects and three progressive disclosure levels:
 ### Progressive disclosure
 
 1. **L1 (automatic on exact path read):** 1–2 sentences focused on *why*,
-   constraints, and gotchas (up to 5 newest eligible Episodes, deduplicated per
-   compaction epoch). Pending summaries fall back immediately to commit
-   subjects.
+   constraints, and gotchas (salience-ranked: up to 5 Episodes by default,
+   expanding up to 7 on files with multiple `[incident]`/`[decision]`
+   invariants via 4 salient + 3 recent reserved slots while demoting `routine`
+   maintenance, deduplicated per compaction epoch). Pending summaries fall back
+   immediately to commit subjects.
 2. **L2 (`madeleine_episode`):** Concise implementation brief covering goal,
    rationale, rejected alternatives, tests, caveats, commits, and modified
    files grouped by repository.

@@ -60,6 +60,7 @@ func TestHookReadDeduplicatesAndInjectsOnPostInvocation(t *testing.T) {
 		created.Episode.ID,
 		"Introduced shared retry helpers to prevent cascading timeouts.",
 		"Goal: avoid retry storms.\nDecisions: jittered backoff.",
+		madeleine.CategoryDecision,
 	); err != nil {
 		t.Fatalf("publish episode: %v", err)
 	}
@@ -208,10 +209,10 @@ func TestHookConcurrentReadsInjectCombinedContextAndHydrateResume(t *testing.T) 
 	if err != nil {
 		t.Fatalf("create ep2: %v", err)
 	}
-	if _, err := service.PublishEpisodeSummary(ctx, ep1.Episode.ID, "Alpha rationale.", "Alpha brief."); err != nil {
+	if _, err := service.PublishEpisodeSummary(ctx, ep1.Episode.ID, "Alpha rationale.", "Alpha brief.", madeleine.CategoryChange); err != nil {
 		t.Fatalf("publish ep1: %v", err)
 	}
-	if _, err := service.PublishEpisodeSummary(ctx, ep2.Episode.ID, "Beta rationale.", "Beta brief."); err != nil {
+	if _, err := service.PublishEpisodeSummary(ctx, ep2.Episode.ID, "Beta rationale.", "Beta brief.", madeleine.CategoryChange); err != nil {
 		t.Fatalf("publish ep2: %v", err)
 	}
 	_ = service.Close()

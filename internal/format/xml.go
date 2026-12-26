@@ -72,6 +72,11 @@ func RenderEpisode(episode madeleine.Episode) string {
 	fmt.Fprintf(&body, "episode_id: %s\n", episode.ID)
 	fmt.Fprintf(&body, "harness: %s\n", episode.Harness)
 	fmt.Fprintf(&body, "summary_status: %s\n", episode.SummaryStatus)
+	category := episode.Category
+	if category == "" {
+		category = madeleine.CategoryChange
+	}
+	fmt.Fprintf(&body, "category: %s\n", category)
 	fmt.Fprintf(&body, "started_at: %s\n", formatTimestamp(episode.StartedAt))
 	fmt.Fprintf(&body, "ended_at: %s\n", formatTimestamp(episode.EndedAt))
 	fmt.Fprintf(&body, "transcript_entries: %d\n", episode.EntryCount)
@@ -173,13 +178,18 @@ func RenderHistory(result madeleine.HistoryResult) string {
 		body.WriteString("\n(no eligible episodes)\n")
 	} else {
 		for _, ep := range result.Episodes {
+			category := ep.Category
+			if category == "" {
+				category = madeleine.CategoryChange
+			}
 			fmt.Fprintf(
 				&body,
-				"\nepisode %s (%s, %s, %s):\nl1: %s\n",
+				"\nepisode %s (%s, %s, %s, %s):\nl1: %s\n",
 				ep.EpisodeID,
 				formatTimestamp(ep.EndedAt),
 				ep.Harness,
 				ep.Scope,
+				category,
 				ep.L1,
 			)
 		}
@@ -267,9 +277,16 @@ func scopedOpenTag(tagName, path, repoLabel, extraAttrs string) string {
 
 func writeContextEpisodes(body *strings.Builder, episodes []madeleine.EpisodeSummary, hiddenCount int) {
 	for _, ep := range episodes {
-		scopeBadge := ""
+		var badges []string
+		if ep.Category == madeleine.CategoryIncident || ep.Category == madeleine.CategoryDecision {
+			badges = append(badges, string(ep.Category))
+		}
 		if ep.Scope != "" && ep.Scope != madeleine.ScopeLanded {
-			scopeBadge = fmt.Sprintf(" [%s]", ep.Scope)
+			badges = append(badges, string(ep.Scope))
+		}
+		badgeText := ""
+		if len(badges) > 0 {
+			badgeText = " [" + strings.Join(badges, ", ") + "]"
 		}
 		fmt.Fprintf(
 			body,
@@ -277,14 +294,14 @@ func writeContextEpisodes(body *strings.Builder, episodes []madeleine.EpisodeSum
 			ep.EpisodeID,
 			formatTimestamp(ep.EndedAt),
 			ep.Harness,
-			scopeBadge,
+			badgeText,
 			ep.L1,
 		)
 	}
 	if hiddenCount == 1 {
-		body.WriteString("(+1 older episode not shown; use madeleine_history to browse or madeleine_search to query)\n")
+		body.WriteString("(+1 more episode not shown; use madeleine_history to browse or madeleine_search to query)\n")
 	} else if hiddenCount > 1 {
-		fmt.Fprintf(body, "(+%d older episodes not shown; use madeleine_history to browse or madeleine_search to query)\n", hiddenCount)
+		fmt.Fprintf(body, "(+%d more episodes not shown; use madeleine_history to browse or madeleine_search to query)\n", hiddenCount)
 	}
 }
 

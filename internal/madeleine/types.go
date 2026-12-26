@@ -25,6 +25,15 @@ const (
 	SummaryStatusPublished SummaryStatus = "published"
 )
 
+type EpisodeCategory string
+
+const (
+	CategoryIncident EpisodeCategory = "incident"
+	CategoryDecision EpisodeCategory = "decision"
+	CategoryChange   EpisodeCategory = "change"
+	CategoryRoutine  EpisodeCategory = "routine"
+)
+
 type VisibilityScope string
 
 const (
@@ -179,6 +188,7 @@ type Episode struct {
 	BoundaryCursor  string                `json:"boundary_cursor"`
 	CompactionEpoch int                   `json:"compaction_epoch"`
 	SummaryStatus   SummaryStatus         `json:"summary_status"`
+	Category        EpisodeCategory       `json:"category"`
 	L1              string                `json:"l1,omitempty"`
 	L2              string                `json:"l2,omitempty"`
 	Files           []EpisodeFileDetail   `json:"files"`
@@ -200,6 +210,7 @@ type EpisodeSummary struct {
 	EndedAt       time.Time       `json:"ended_at"`
 	Harness       Harness         `json:"harness"`
 	SummaryStatus SummaryStatus   `json:"summary_status"`
+	Category      EpisodeCategory `json:"category"`
 	Scope         VisibilityScope `json:"scope"`
 	L1            string          `json:"l1"`
 }
