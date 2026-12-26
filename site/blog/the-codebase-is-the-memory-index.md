@@ -42,8 +42,7 @@ Every arm used the **exact same solver model (`gemini-4-hydrogen-medium`)** and 
 | **No memory** | 6/17 *(35.3%)* | 44.8s | 43.6k | n/a | **0** | None |
 | **Mem0** *(2.2.1)* | **16/17** *(94.1%)* | 53.0s | 49.3k | 2 wasted queries *(2/3)* | 1,103k *(44)* | Python + Qdrant + FastEmbed |
 | **claude-mem** *(17.20.8)* | **16/17** *(94.1%)* | 46.3s | 46.0k | 0 queries *(5.9 KB index)* | 2,463k *(132)* | Bun daemon + SQLite + local embeddings |
-| **Madeleine v0.5.0** *(recency)* | 15/17 *(88.2%)* | 48.5s | 48.1k | 0 queries | 856k *(45)* | 1 Go binary + 1 SQLite file |
-| **Madeleine v0.5.1** *(salience)* | **16/17** *(94.1%)* | **44.9s** | **45.6k** | **0 queries** | **857k** *(45)* | **1 Go binary + 1 SQLite file** |
+| **Madeleine** *(v0.5.1)* | **16/17** *(94.1%)* | **44.9s** | **45.6k** | **0 queries** | **857k** *(45)* | **1 Go binary + 1 SQLite file** |
 | *`MEMORY.md` (92 lines, landed only)* | *17/17 (100%)* | *43.0s* | *46.7k* | *0 queries* | *271k (13)* | *Flat file (capped at 200 lines)* |
 | *Raw SQL (neutral hint)* | *17/17 (100%)* | *51.2s* | *50.1k* | *0 queries* | *0* | *SQLite log (see caveat below)* |
 | *Raw SQL (forced every turn)* | *17/17 (100%)* | *53.8s* | *52.0k* | *7 wasted queries (3/3)* | *0* | *SQLite log* |
@@ -55,8 +54,7 @@ Every arm used the **exact same solver model (`gemini-4-hydrogen-medium`)** and 
 | **No memory** | 6/10 | 109.5s / 111.8s | 90.9k | n/a | **0** |
 | **Mem0** *(2.2.1)* | 6/10 | 142.7s / 145.2s | 91.7k | 6 queries *(6/10 PRs)* | 1,001k *(37)* |
 | **claude-mem** *(17.20.8)* | 6/10 | 133.2s / 140.3s | 86.2k | 5.4 KB `SessionStart` index, 0 queries | 2,241k *(111)* |
-| **Madeleine v0.5.0** | 6/10 | 116.7s / 117.3s | 91.0k | 9/10 auto-injected on read | 778k *(37)* |
-| **Madeleine v0.5.1** | 6/10 | **100.4s / 95.7s** | 88.1k | **9/10 auto-injected on read** | **771k** *(37)* |
+| **Madeleine** *(v0.5.1)* | 6/10 | **100.4s / 95.7s** | 88.1k | **9/10 auto-injected on read** | **771k** *(37)* |
 | *`MEMORY.md` (136 lines)* | *6/10* | *113.5s / 112.5s* | *86.6k* | *Static prompt* | *216k (10)* |
 | *Raw SQL (neutral hint)* | *6/10* | *103.1s / 107.9s* | *86.5k* | ***0 queries** (0/10 PRs)* | *0* |
 | *Raw SQL (forced every turn)* | *6/10* | *96.8s / 103.7s* | *79.1k* | *11 queries (10/10 PRs)* | *0* |
@@ -88,9 +86,7 @@ Madeleine runs **one fast summary call per Episode** and stores the sanitized ve
 
 ### 3. The bug our own benchmark caught: "Chore Starvation"
 
-Notice the jump between **Madeleine v0.5.0 (`15/17`)** and **Madeleine v0.5.1 (`16/17`)**.
-
-Our first benchmark run exposed a real blind spot in pure recency ranking (`ORDER BY ended_at DESC LIMIT 5`). On 13-episode hot files like `payout.go`, five routine Q4 cleanup commits (`tidy imports`, `align struct fields`, `document Err* vars`) completely filled the top-5 slots, pushing a January SEV-1 bank-deadlock postmortem out of sight. Seeing five mundane chores gave the agent false confidence to skip `madeleine_history` and re-introduce the exact deadlock.
+Our first benchmark run exposed a real blind spot in pure recency ranking (`ORDER BY ended_at DESC LIMIT 5`): on 13-episode hot files like `payout.go`, five routine Q4 cleanup commits (`tidy imports`, `align struct fields`, `document Err* vars`) completely filled the top-5 slots, pushing a January SEV-1 bank-deadlock postmortem out of sight and dropping Madeleine to `15/17` (`48.5s` on Suite A, `116.7s` on Suite B). Seeing five mundane chores gave the agent false confidence to skip `madeleine_history` and re-introduce the exact deadlock.
 
 The fix in **v0.5.1** cost **zero extra LLM calls** and **+0.1% write tokens**:
 
