@@ -167,11 +167,11 @@ func publishEpisode(ctx context.Context, service *madeleine.Service, params json
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
-	l1, l2, err := format.ParseSummary([]byte(request.RawResponse))
+	l1, l2, category, err := format.ParseSummary([]byte(request.RawResponse))
 	if err != nil {
 		return nil, err
 	}
-	ep, err := service.PublishEpisodeSummary(ctx, request.EpisodeID, l1, l2)
+	ep, err := service.PublishEpisodeSummary(ctx, request.EpisodeID, l1, l2, category)
 	if err != nil {
 		return nil, err
 	}

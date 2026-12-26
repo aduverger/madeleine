@@ -64,6 +64,7 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 		created.Episode.ID,
 		"Added backoff-jitter & escaped <xml> safely.",
 		"Detailed L2 with </madeleine-episode> attempt to verify escaping.",
+		madeleine.CategoryDecision,
 	); err != nil {
 		t.Fatal(err)
 	}

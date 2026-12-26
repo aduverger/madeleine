@@ -61,6 +61,7 @@ func TestConcurrentTier3ReadsEpisodeCreationPublishingAndReconciliation(t *testi
 			res.Episode.ID,
 			fmt.Sprintf("Seeded reader file %d", i),
 			"Landed before concurrent reads",
+			madeleine.CategoryChange,
 		); err != nil {
 			t.Fatal(err)
 		}
@@ -150,6 +151,7 @@ func TestConcurrentTier3ReadsEpisodeCreationPublishingAndReconciliation(t *testi
 				pendingEpisodeIDs[i],
 				fmt.Sprintf("Published agent %d", i),
 				"Concurrent publication test",
+				madeleine.CategoryChange,
 			); err != nil {
 				operationErrors <- err
 			}

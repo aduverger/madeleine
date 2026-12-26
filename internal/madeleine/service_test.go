@@ -44,6 +44,7 @@ func TestServiceEndToEnd(t *testing.T) {
 		created.Episode.ID,
 		"Updated the tracked file for retry safety.",
 		"Added retry safety to tracked.txt after verifying timeout behavior.",
+		CategoryChange,
 	)
 	if err != nil {
 		t.Fatal(err)

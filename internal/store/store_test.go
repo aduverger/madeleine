@@ -74,8 +74,8 @@ func TestOpenMigratesAndReopensStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 2 {
-		t.Fatalf("fresh schema version = %d, want 2", version)
+	if version != 3 {
+		t.Fatalf("fresh schema version = %d, want 3", version)
 	}
 }
 
@@ -238,15 +238,26 @@ func TestEpisodesFTSMigrationBackfillTriggersAndMergedSearch(t *testing.T) {
 		t.Fatalf("ep-pend hit = %#v, want empty SummarySnippet and 1 entry", hitsByID["ep-pend"])
 	}
 
-	// Publishing ep-pend updates episodes_fts via trigger so it now matches both summary and transcript.
+	// Pre-migration episodes receive default category 'change' from 003_episode_category.sql.
+	preMigrated, found, err := database.GetEpisode(ctx, "ep-pub")
+	if err != nil || !found || preMigrated.Category != "change" {
+		t.Fatalf("pre-migration ep-pub category = %q (found=%v, err=%v), want change", preMigrated.Category, found, err)
+	}
+
+	// Publishing ep-pend updates episodes_fts via trigger so it now matches both summary and transcript,
+	// and persists its category.
 	if err := database.WithTransaction(ctx, func(tx *Tx) error {
-		published, err := tx.PublishEpisodeSummary(ctx, "ep-pend", "Prevented cascading-meltdown-risk.", "Full rationale.", now)
+		published, err := tx.PublishEpisodeSummary(ctx, "ep-pend", "Prevented cascading-meltdown-risk.", "Full rationale.", "incident", now)
 		if err != nil || !published {
 			t.Fatalf("PublishEpisodeSummary = %v, %v", published, err)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	publishedRec, found, err := database.GetEpisode(ctx, "ep-pend")
+	if err != nil || !found || publishedRec.Category != "incident" {
+		t.Fatalf("published ep-pend category = %q (found=%v, err=%v), want incident", publishedRec.Category, found, err)
 	}
 	combinedHits, err := database.SearchEligibleEpisodesFTS(ctx, []string{"ep-pend"}, "cascading-meltdown-risk", 10)
 	if err != nil {
@@ -292,7 +303,7 @@ func TestFoldLandedEpisodesMergesAcrossBatchesAndPreservesFTSIntegrity(t *testin
 		}
 		if err := tx.SaveEpisode(ctx, EpisodeRecord{
 			ID: "ep-1", ConversationID: "conv-1", BoundaryCursor: "step:10",
-			SummaryStatus: "published", L1: &l1First, L2: &l2First,
+			SummaryStatus: "published", Category: "decision", L1: &l1First, L2: &l2First,
 			StartedAt: t1, EndedAt: t1, CreatedAt: t1, PublishedAt: &t1,
 		}, []EpisodeEntryRecord{
 			{Position: 0, Kind: "assistant", Text: "ep1-entry-token"},
@@ -306,7 +317,7 @@ func TestFoldLandedEpisodesMergesAcrossBatchesAndPreservesFTSIntegrity(t *testin
 		}
 		if err := tx.SaveEpisode(ctx, EpisodeRecord{
 			ID: "ep-2", ConversationID: "conv-1", BoundaryCursor: "step:20",
-			SummaryStatus: "published", L1: &l1Second, L2: &l2Second,
+			SummaryStatus: "published", Category: "routine", L1: &l1Second, L2: &l2Second,
 			StartedAt: t2, EndedAt: t2, CreatedAt: t2, PublishedAt: &t2,
 		}, []EpisodeEntryRecord{
 			{Position: 0, Kind: "assistant", Text: "ep2-entry-token"},
@@ -319,16 +330,20 @@ func TestFoldLandedEpisodesMergesAcrossBatchesAndPreservesFTSIntegrity(t *testin
 		}); err != nil {
 			return err
 		}
-		// Batch 1 folds ep-1 + ep-2 into ep-fold-1 (handling overlapping shared.go and duplicate original_sha c1).
+		// Batch 1 folds ep-1 (decision) + ep-2 (routine) into ep-fold-1 (carrying forward decision).
 		folded, err := tx.FoldLandedEpisodes(ctx, "repo-1", landed, "ep-fold-1")
 		if err != nil || !folded {
 			t.Fatalf("first fold = (%v, %v), want (true, nil)", folded, err)
 		}
+		firstFolded, found, err := tx.GetEpisode(ctx, "ep-fold-1")
+		if err != nil || !found || firstFolded.Category != "decision" {
+			t.Fatalf("ep-fold-1 category = %q (found=%v, err=%v), want decision", firstFolded.Category, found, err)
+		}
 
-		// Batch 2 later lands ep-3 onto the same squash SHA and folds into ep-fold-2.
+		// Batch 2 later lands ep-3 (incident) onto the same squash SHA and folds into ep-fold-2 (carrying forward incident).
 		if err := tx.SaveEpisode(ctx, EpisodeRecord{
 			ID: "ep-3", ConversationID: "conv-1", BoundaryCursor: "step:30",
-			SummaryStatus: "published", L1: &l1Third, L2: &l2Third,
+			SummaryStatus: "published", Category: "incident", L1: &l1Third, L2: &l2Third,
 			StartedAt: t3, EndedAt: t3, CreatedAt: t3, PublishedAt: &t3,
 		}, []EpisodeEntryRecord{
 			{Position: 0, Kind: "assistant", Text: "ep3-entry-token"},
@@ -353,7 +368,7 @@ func TestFoldLandedEpisodesMergesAcrossBatchesAndPreservesFTSIntegrity(t *testin
 	if err != nil || !found {
 		t.Fatalf("GetEpisode(ep-fold-2) = (%#v, %v, %v)", survivor, found, err)
 	}
-	if survivor.BoundaryCursor != "step:30" || survivor.SummaryStatus != "pending" || !survivor.StartedAt.Equal(t1) || !survivor.EndedAt.Equal(t3) {
+	if survivor.BoundaryCursor != "step:30" || survivor.SummaryStatus != "pending" || survivor.Category != "incident" || !survivor.StartedAt.Equal(t1) || !survivor.EndedAt.Equal(t3) {
 		t.Fatalf("survivor metadata = %#v", survivor)
 	}
 	if survivor.L1 == nil || *survivor.L1 != l1First {

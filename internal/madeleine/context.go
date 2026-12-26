@@ -11,10 +11,10 @@ import (
 )
 
 const (
-	maxEpisodesPerPath  = 5
-	pathSearchMaxHits   = 15
-	historyPageSize     = 20
-	searchEligibleLimit = 0
+	maxContextEpisodes      = 6
+	reservedSalientEpisodes = 3
+	pathSearchMaxHits       = 15
+	historyPageSize         = 20
 )
 
 func (s *Service) ContextForPath(ctx context.Context, request ContextRequest) (FileContext, error) {
@@ -32,12 +32,15 @@ func (s *Service) ContextForPath(ctx context.Context, request ContextRequest) (F
 		return FileContext{}, err
 	}
 
-	summaries, hiddenCount, err := s.eligibleEpisodes(
-		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey, maxEpisodesPerPath,
+	eligible, err := s.eligibleEpisodes(
+		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey,
 	)
 	if err != nil {
 		return FileContext{}, wrapError("get context for path", normalizedPath, err)
 	}
+
+	summaries := selectContextEpisodes(eligible)
+	hiddenCount := len(eligible) - len(summaries)
 
 	if len(request.ExcludeEpisodeIDs) > 0 && len(summaries) > 0 {
 		excluded := make(map[EpisodeID]bool, len(request.ExcludeEpisodeIDs))
@@ -63,6 +66,53 @@ func (s *Service) ContextForPath(ctx context.Context, request ContextRequest) (F
 	}, nil
 }
 
+func selectContextEpisodes(eligible []EpisodeSummary) []EpisodeSummary {
+	if len(eligible) == 0 {
+		return []EpisodeSummary{}
+	}
+
+	selected := make([]EpisodeSummary, 0, min(len(eligible), maxContextEpisodes))
+	var (
+		remainingNonRoutine []EpisodeSummary
+		routine             []EpisodeSummary
+	)
+	for _, ep := range eligible {
+		switch ep.Category {
+		case CategoryIncident, CategoryDecision:
+			if len(selected) < reservedSalientEpisodes {
+				selected = append(selected, ep)
+			} else {
+				remainingNonRoutine = append(remainingNonRoutine, ep)
+			}
+		case CategoryRoutine:
+			routine = append(routine, ep)
+		default:
+			remainingNonRoutine = append(remainingNonRoutine, ep)
+		}
+	}
+
+	if len(selected) < maxContextEpisodes && len(remainingNonRoutine) > 0 {
+		extra := min(len(remainingNonRoutine), maxContextEpisodes-len(selected))
+		selected = append(selected, remainingNonRoutine[:extra]...)
+	}
+	if len(selected) < maxContextEpisodes && len(routine) > 0 {
+		extra := min(len(routine), maxContextEpisodes-len(selected))
+		selected = append(selected, routine[:extra]...)
+	}
+
+	sortEpisodeSummariesNewestFirst(selected)
+	return selected
+}
+
+func sortEpisodeSummariesNewestFirst(episodes []EpisodeSummary) {
+	sort.Slice(episodes, func(i, j int) bool {
+		if !episodes[i].EndedAt.Equal(episodes[j].EndedAt) {
+			return episodes[i].EndedAt.After(episodes[j].EndedAt)
+		}
+		return episodes[i].EpisodeID > episodes[j].EpisodeID
+	})
+}
+
 func (s *Service) HistoryEpisodes(ctx context.Context, request HistoryRequest) (HistoryResult, error) {
 	rawPath := strings.TrimSpace(request.Path)
 	repoRoot := strings.TrimSpace(request.RepositoryRoot)
@@ -75,8 +125,8 @@ func (s *Service) HistoryEpisodes(ctx context.Context, request HistoryRequest) (
 		return HistoryResult{}, err
 	}
 
-	eligible, _, err := s.eligibleEpisodes(
-		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey, searchEligibleLimit,
+	eligible, err := s.eligibleEpisodes(
+		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey,
 	)
 	if err != nil {
 		return HistoryResult{}, wrapError("list history", normalizedPath, err)
@@ -126,8 +176,8 @@ func (s *Service) SearchEpisodes(ctx context.Context, request SearchRequest) (Se
 		return SearchResult{}, err
 	}
 
-	eligible, _, err := s.eligibleEpisodes(
-		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey, searchEligibleLimit,
+	eligible, err := s.eligibleEpisodes(
+		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey,
 	)
 	if err != nil {
 		return SearchResult{}, wrapError("search episodes", normalizedPath, err)
@@ -207,8 +257,7 @@ func (s *Service) eligibleEpisodes(
 	ctx context.Context,
 	repoID, worktreeRoot, path string,
 	callerKey *ConversationKey,
-	limit int,
-) ([]EpisodeSummary, int, error) {
+) ([]EpisodeSummary, error) {
 	var (
 		callerConversationID  string
 		callerCompactionEpoch int
@@ -218,7 +267,7 @@ func (s *Service) eligibleEpisodes(
 			ctx, string(callerKey.Harness), callerKey.ExternalID,
 		)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		if found {
 			callerConversationID = conv.ID
@@ -233,29 +282,29 @@ func (s *Service) eligibleEpisodes(
 	)
 	if path != "" {
 		landedCandidates, err = s.database.LandedEpisodesForPath(
-			ctx, repoID, path, callerConversationID, callerCompactionEpoch, limit,
+			ctx, repoID, path, callerConversationID, callerCompactionEpoch,
 		)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		unlandedCandidates, err = s.database.UnlandedCandidatesForPath(
 			ctx, repoID, path, callerConversationID, callerCompactionEpoch,
 		)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 	} else {
 		landedCandidates, err = s.database.LandedEpisodesForRepo(
 			ctx, repoID, callerConversationID, callerCompactionEpoch,
 		)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		unlandedCandidates, err = s.database.UnlandedCandidatesForRepo(
 			ctx, repoID, callerConversationID, callerCompactionEpoch,
 		)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 	}
 
@@ -279,7 +328,7 @@ func (s *Service) eligibleEpisodes(
 		}
 		commitsByEpisode, err = s.database.CommitsForEpisodesInRepo(ctx, repoID, ids)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 	}
 
@@ -340,6 +389,7 @@ func (s *Service) eligibleEpisodes(
 			EndedAt:       c.EndedAt,
 			Harness:       Harness(c.Harness),
 			SummaryStatus: SummaryStatus(c.SummaryStatus),
+			Category:      normalizeStoredCategory(c.Category),
 			Scope:         scope,
 			L1:            l1,
 		})
@@ -349,7 +399,6 @@ func (s *Service) eligibleEpisodes(
 	for _, c := range landedCandidates {
 		appendSummary(c, ScopeLanded)
 	}
-	fetchedLanded := len(result)
 
 	// Tier 2 (branch-local) and Tier 1 (session-live).
 	for _, c := range unlandedCandidates {
@@ -365,31 +414,6 @@ func (s *Service) eligibleEpisodes(
 		}
 	}
 
-	totalEligible := len(result)
-	if limit > 0 && path != "" && fetchedLanded >= limit {
-		totalLanded, countErr := s.database.CountLandedEpisodesForPath(
-			ctx, repoID, path, callerConversationID, callerCompactionEpoch,
-		)
-		if countErr != nil {
-			return nil, 0, countErr
-		}
-		if totalLanded > fetchedLanded {
-			totalEligible += totalLanded - fetchedLanded
-		}
-	}
-
-	sort.Slice(result, func(i, j int) bool {
-		if !result[i].EndedAt.Equal(result[j].EndedAt) {
-			return result[i].EndedAt.After(result[j].EndedAt)
-		}
-		return result[i].EpisodeID > result[j].EpisodeID
-	})
-	hiddenCount := 0
-	if limit > 0 && totalEligible > limit {
-		hiddenCount = totalEligible - limit
-	}
-	if limit > 0 && len(result) > limit {
-		result = result[:limit]
-	}
-	return result, hiddenCount, nil
+	sortEpisodeSummariesNewestFirst(result)
+	return result, nil
 }

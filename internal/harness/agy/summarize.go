@@ -23,7 +23,7 @@ const (
 	defaultSummaryTimeout = 30 * time.Second
 	cleanupTimeout        = 5 * time.Second
 	maxSummaryStdoutBytes = 2 * 1024 * 1024
-	summaryJSONSchema     = `{"type":"object","properties":{"l1":{"type":"string"},"l2":{"type":"string"}},"required":["l1","l2"],"additionalProperties":false}`
+	summaryJSONSchema     = `{"type":"object","properties":{"l1":{"type":"string"},"l2":{"type":"string"},"category":{"type":"string","enum":["incident","decision","change","routine"]}},"required":["l1","l2","category"],"additionalProperties":false}`
 )
 
 type SummarizeOptions struct {
@@ -43,8 +43,9 @@ type SummarizeResult struct {
 }
 
 type summaryPayload struct {
-	L1 string
-	L2 string
+	L1       string
+	L2       string
+	Category madeleine.EpisodeCategory
 }
 
 type agyPrintEnvelope struct {
@@ -136,7 +137,7 @@ func RunSummarize(ctx context.Context, opts SummarizeOptions) (SummarizeResult, 
 			}
 
 			if _, pubErr := service.PublishEpisodeSummary(
-				ctx, item.Episode.ID, summary.L1, summary.L2,
+				ctx, item.Episode.ID, summary.L1, summary.L2, summary.Category,
 			); pubErr != nil {
 				result.Failed++
 				continue
@@ -221,11 +222,11 @@ func parseAGYSummaryOutput(raw []byte) (summaryPayload, string, error) {
 		candidate = []byte(envelope.Response)
 	}
 
-	l1, l2, err := format.ParseSummary(candidate)
+	l1, l2, category, err := format.ParseSummary(candidate)
 	if err != nil {
 		return summaryPayload{}, envelope.ConversationID, err
 	}
-	return summaryPayload{L1: l1, L2: l2}, envelope.ConversationID, nil
+	return summaryPayload{L1: l1, L2: l2, Category: category}, envelope.ConversationID, nil
 }
 
 func cleanupPrintConversation(binary, conversationID string) {

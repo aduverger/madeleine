@@ -26,7 +26,7 @@ export function registerHistoryTool(
     name: "madeleine_history",
     label: "Madeleine History",
     description:
-      "List eligible Madeleine Episodes chronologically (newest first) with their L1 summaries, optionally scoped to a specific file path. Use offset to browse older episodes beyond the top-5 injected on read.",
+      "List eligible Madeleine Episodes chronologically (newest first) with their L1 summaries and categories, optionally scoped to a specific file path. Use offset to browse additional episodes beyond the ones injected on read.",
     parameters: Type.Object(
       {
         path: Type.Optional(

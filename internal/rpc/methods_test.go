@@ -90,7 +90,7 @@ func TestEveryRPCv5Method(t *testing.T) {
 
 	// 5. episode.publish via raw_response (fenced JSON validated by internal/format)
 	rawModelOutput := "```json\n" +
-		`{"l1":"Added spaced path with deterministic delimiter.","l2":"Integration test verifying all 10 protocol v4 RPC methods."}` +
+		`{"l1":"Added spaced path with deterministic delimiter.","l2":"Integration test verifying all 11 protocol v5 RPC methods.","category":"decision"}` +
 		"\n```"
 	pubResp := callRPC(t, ctx, home, "episode.publish", publishEpisodeParams{
 		EpisodeID:   turnRes.EpisodeID,

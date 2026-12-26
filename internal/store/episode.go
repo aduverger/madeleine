@@ -10,7 +10,7 @@ import (
 
 const selectEpisodeQuery = `
 	SELECT e.id, e.conversation_id, c.harness, e.boundary_cursor,
-	       e.compaction_epoch, e.summary_status, e.l1, e.l2,
+	       e.compaction_epoch, e.summary_status, e.category, e.l1, e.l2,
 	       e.started_at, e.ended_at, e.created_at, e.published_at
 	FROM episodes e
 	JOIN conversations c ON c.id = e.conversation_id`
@@ -37,13 +37,17 @@ func (tx *Tx) SaveEpisode(
 	files []EpisodeFileRecord,
 	commits []EpisodeCommitRecord,
 ) error {
+	category := record.Category
+	if category == "" {
+		category = "change"
+	}
 	if _, err := tx.tx.ExecContext(ctx, `
 		INSERT INTO episodes(
 			id, conversation_id, boundary_cursor, compaction_epoch,
-			summary_status, l1, l2, started_at, ended_at, created_at, published_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			summary_status, category, l1, l2, started_at, ended_at, created_at, published_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		record.ID, record.ConversationID, record.BoundaryCursor,
-		record.CompactionEpoch, record.SummaryStatus, nullableString(record.L1),
+		record.CompactionEpoch, record.SummaryStatus, category, nullableString(record.L1),
 		nullableString(record.L2), timestamp(record.StartedAt), timestamp(record.EndedAt),
 		timestamp(record.CreatedAt), nullableTimestamp(record.PublishedAt),
 	); err != nil {
@@ -340,6 +344,7 @@ func (tx *Tx) FoldLandedEpisodes(ctx context.Context, repositoryID, landedSHA, n
 		BoundaryCursor:  latest.BoundaryCursor,
 		CompactionEpoch: latest.CompactionEpoch,
 		SummaryStatus:   "pending",
+		Category:        highestSalienceCategory(episodes),
 		L1:              l1Ptr,
 		L2:              l2Ptr,
 		StartedAt:       minStartedAt,
@@ -351,6 +356,36 @@ func (tx *Tx) FoldLandedEpisodes(ctx context.Context, repositoryID, landedSHA, n
 		return false, err
 	}
 	return true, nil
+}
+
+func highestSalienceCategory(episodes []EpisodeRecord) string {
+	best := "change"
+	bestRank := -1
+	for _, ep := range episodes {
+		cat := ep.Category
+		if cat == "" {
+			cat = "change"
+		}
+		rank := categorySalienceRank(cat)
+		if rank > bestRank {
+			bestRank = rank
+			best = cat
+		}
+	}
+	return best
+}
+
+func categorySalienceRank(category string) int {
+	switch category {
+	case "incident":
+		return 3
+	case "decision":
+		return 2
+	case "routine":
+		return 0
+	default:
+		return 1
+	}
 }
 
 func mergeFoldedEntries(
@@ -454,14 +489,14 @@ func listEpisodesByLandedSHA(ctx context.Context, q querier, repositoryID, lande
 
 func (tx *Tx) PublishEpisodeSummary(
 	ctx context.Context,
-	episodeID, l1, l2 string,
+	episodeID, l1, l2, category string,
 	publishedAt time.Time,
 ) (bool, error) {
 	result, err := tx.tx.ExecContext(ctx, `
 		UPDATE episodes
-		SET l1 = ?, l2 = ?, summary_status = 'published', published_at = ?
+		SET l1 = ?, l2 = ?, category = ?, summary_status = 'published', published_at = ?
 		WHERE id = ? AND summary_status = 'pending'`,
-		l1, l2, timestamp(publishedAt), episodeID,
+		l1, l2, category, timestamp(publishedAt), episodeID,
 	)
 	if err != nil {
 		return false, err
@@ -603,7 +638,7 @@ func scanEpisodeRow(scanner rowScanner) (EpisodeRecord, error) {
 	)
 	if err := scanner.Scan(
 		&record.ID, &record.ConversationID, &record.Harness,
-		&record.BoundaryCursor, &record.CompactionEpoch, &record.SummaryStatus,
+		&record.BoundaryCursor, &record.CompactionEpoch, &record.SummaryStatus, &record.Category,
 		&l1, &l2, &startedAtText, &endedAtText, &createdAtText, &publishedAtText,
 	); err != nil {
 		return EpisodeRecord{}, err

@@ -98,6 +98,7 @@ class DeterministicModels {
     const text = JSON.stringify({
       l1: "Added deterministic backoff guard to survive upstream bursts.",
       l2: "Goal: prevent cascading retries. Rationale: token bucket with jitter keeps latency predictable.",
+      category: "change",
     });
     return {
       role: "assistant",

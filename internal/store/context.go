@@ -10,33 +10,8 @@ func (db *DB) LandedEpisodesForPath(
 	repositoryID, path string,
 	excludeConversationID string,
 	excludeCompactionEpoch int,
-	limit int,
 ) ([]PathEpisodeCandidate, error) {
-	return db.queryPathEpisodes(ctx, repositoryID, path, excludeConversationID, excludeCompactionEpoch, true, limit)
-}
-
-func (db *DB) CountLandedEpisodesForPath(
-	ctx context.Context,
-	repositoryID, path string,
-	excludeConversationID string,
-	excludeCompactionEpoch int,
-) (int, error) {
-	args := []any{repositoryID, path}
-	antiEchoClause := ""
-	if excludeConversationID != "" {
-		antiEchoClause = " AND NOT (e.conversation_id = ? AND e.compaction_epoch = ?)"
-		args = append(args, excludeConversationID, excludeCompactionEpoch)
-	}
-	query := `
-		SELECT COUNT(*)
-		FROM episode_files f
-		JOIN episodes e ON e.id = f.episode_id
-		WHERE f.repository_id = ? AND f.landed = 1 AND f.path = ?` + antiEchoClause
-	var count int
-	if err := db.db.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
-		return 0, wrapSQLiteError(err)
-	}
-	return count, nil
+	return db.queryPathEpisodes(ctx, repositoryID, path, excludeConversationID, excludeCompactionEpoch, true)
 }
 
 func (db *DB) UnlandedCandidatesForPath(
@@ -45,7 +20,7 @@ func (db *DB) UnlandedCandidatesForPath(
 	excludeConversationID string,
 	excludeCompactionEpoch int,
 ) ([]PathEpisodeCandidate, error) {
-	return db.queryPathEpisodes(ctx, repositoryID, path, excludeConversationID, excludeCompactionEpoch, false, 0)
+	return db.queryPathEpisodes(ctx, repositoryID, path, excludeConversationID, excludeCompactionEpoch, false)
 }
 
 func (db *DB) LandedEpisodesForRepo(
@@ -72,7 +47,6 @@ func (db *DB) queryPathEpisodes(
 	excludeConversationID string,
 	excludeCompactionEpoch int,
 	landed bool,
-	limit int,
 ) ([]PathEpisodeCandidate, error) {
 	landedFlag := 0
 	if landed {
@@ -87,16 +61,12 @@ func (db *DB) queryPathEpisodes(
 
 	query := `
 		SELECT e.id, e.conversation_id, e.compaction_epoch, c.harness,
-		       e.summary_status, e.l1, e.ended_at
+		       e.summary_status, e.category, e.l1, e.ended_at
 		FROM episode_files f
 		JOIN episodes e ON e.id = f.episode_id
 		JOIN conversations c ON c.id = e.conversation_id
 		WHERE f.repository_id = ? AND f.landed = ? AND f.path = ?` + antiEchoClause + `
 		ORDER BY e.ended_at DESC, e.id DESC`
-	if limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, limit)
-	}
 	return queryPathCandidates(ctx, db.db, landed, query, args...)
 }
 
@@ -120,7 +90,7 @@ func (db *DB) queryRepoEpisodes(
 
 	query := `
 		SELECT e.id, e.conversation_id, e.compaction_epoch, c.harness,
-		       e.summary_status, e.l1, e.ended_at
+		       e.summary_status, e.category, e.l1, e.ended_at
 		FROM (
 			SELECT DISTINCT episode_id
 			FROM episode_files
@@ -188,6 +158,7 @@ func queryPathCandidates(
 			&candidate.CompactionEpoch,
 			&candidate.Harness,
 			&candidate.SummaryStatus,
+			&candidate.Category,
 			&l1,
 			&endedAt,
 		); err != nil {
