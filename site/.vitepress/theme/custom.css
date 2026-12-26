@@ -48,8 +48,6 @@
   --vp-code-color: #9a3412;
 
   /* Hero overrides (no soft blur glow) */
-  --vp-home-hero-name-color: #d9460a;
-  --vp-home-hero-name-background: none;
   --vp-home-hero-image-background-image: none;
   --vp-home-hero-image-filter: none;
 
@@ -104,8 +102,6 @@
   --vp-code-copy-code-hover-bg: #2a2621;
   --vp-code-bg: rgba(255, 216, 0, 0.1);
   --vp-code-color: #ffd800;
-
-  --vp-home-hero-name-color: #ffd800;
 
   /* Buttons */
   --vp-button-brand-border: #ffd800;
@@ -236,28 +232,6 @@
   background-size: 28px 28px;
   border-bottom: 1px solid var(--vp-c-divider);
   padding-bottom: 56px !important;
-}
-
-.VPHomeHero .name {
-  font-family: var(--madeleine-font-pixel);
-  font-size: 1.05rem !important;
-  line-height: 1.4 !important;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--vp-home-hero-name-color) !important;
-  background: none !important;
-  -webkit-text-fill-color: currentColor !important;
-  width: fit-content;
-  align-self: center;
-  padding: 0.25rem 0.65rem;
-  border: 1px solid currentColor;
-  margin-bottom: 0.9rem;
-}
-
-@media (min-width: 960px) {
-  .VPHomeHero .name {
-    align-self: flex-start;
-  }
 }
 
 .VPHomeHero .text {
