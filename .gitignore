@@ -21,6 +21,8 @@ profile.cov
 node_modules/
 .npm-cache/
 *.tgz
+site/.vitepress/cache/
+site/.vitepress/dist/
 # vendor/
 
 # Go workspace file
