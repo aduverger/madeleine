@@ -146,12 +146,12 @@ When an agent reads exact `(repository_id, path)` inside Conversation `V` at `co
 - **Input & Prompt (owned canonically by `internal/format`):** `format.BuildSummaryPrompt` formats modified files, observed commits, any prior `L2` briefs from folded Episodes (included in full), and the sanitized Episode transcript bounded to 48 KiB with 70/30 head+tail UTF-8 truncation, and explicitly asks for **why** (intent, architectural rationale, non-obvious invariants, rejected alternatives, caveats, and tests)—not restating what the code diff already shows. `format.ParseSummary` enforces strict JSON `{ "l1": "...", "l2": "..." }` with `l1` ≤ 400 Unicode characters. Over Protocol v5 RPC, `episode.list_pending` returns `{ episode_id, prompt }` and `episode.publish` accepts `{ episode_id, raw_response }` so TypeScript harnesses never duplicate prompt construction or JSON validation.
 - **Model selection (fast/mid tier, uncached sanitized slice beats cached frontier full context by ~10×):**
   - Explicit override: `MADELEINE_SUMMARY_MODEL` (respected by all harnesses).
-  - **AGY:** Default `Hydrogen` via detached one-shot `madeleine summarize --harness agy` (file-locked single writer, exits immediately when the pending queue is empty—not a daemon), invoking:
+  - **AGY:** Default `gemini-helium-low` via detached one-shot `madeleine summarize --harness agy` (file-locked single writer, exits immediately when the pending queue is empty—not a daemon), invoking:
     ```sh
     agy -p --model <model> --effort low --output-format json --json-schema <schema> --disable-slash-commands
     ```
     with `MADELEINE_SUMMARIZING=1` so hooks exit immediately without recursion.
-  - **Pi:** Async in-process via `ctx.modelRegistry` (draining all `pending` Episodes globally across conversations/cwds, oldest first). Auto-selects an authenticated fast/mid model for the active provider (e.g., Anthropic Sonnet/Haiku, OpenAI Terra/Luna, Google Hydrogen/Flash—tunable from dogfooding), falling back to `ctx.model` with low/off thinking.
+  - **Pi:** Async in-process via `ctx.modelRegistry` (draining all `pending` Episodes globally across conversations/cwds, oldest first). Auto-selects an authenticated fast/mid model for the active provider (e.g., Anthropic Sonnet 5/6, OpenAI GPT-6.1 Terra, Google Helium—tunable from dogfooding), falling back to `ctx.model` with low/off thinking.
 
 ## 8. Storage Schema
 
