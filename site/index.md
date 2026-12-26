@@ -4,7 +4,7 @@ layout: home
 hero:
   name: Madeleine
   text: The codebase is the memory index.
-  tagline: Local-first historical context for coding agents, attached to the exact files they read, grounded in Git history, with zero daemon and zero vector database.
+  tagline: Local-first historical context for coding agents, attached to the files they read. Zero daemon, zero vector database.
   image:
     src: /madeleine-logo.png
     alt: Madeleine logo
