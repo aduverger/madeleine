@@ -470,6 +470,27 @@
    Blog Metadata & Squared Retro Cards
    ============================================================ */
 
+.blog-back {
+  margin-bottom: 1rem;
+}
+
+.blog-back p {
+  margin: 0;
+}
+
+.blog-back a {
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  text-decoration: none;
+  color: var(--vp-c-text-2);
+}
+
+.blog-back a:hover {
+  color: var(--vp-c-brand-1);
+}
+
 .blog-meta {
   font-family: var(--vp-font-family-mono);
   color: var(--vp-c-text-2);

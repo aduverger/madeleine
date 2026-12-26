@@ -46,18 +46,6 @@ export default defineConfig({
           ],
         },
       ],
-      "/blog/": [
-        {
-          text: "Blog",
-          items: [
-            { text: "All Articles", link: "/blog/" },
-            {
-              text: "The Codebase Is the Memory Index",
-              link: "/blog/the-codebase-is-the-memory-index",
-            },
-          ],
-        },
-      ],
     },
 
     socialLinks: [

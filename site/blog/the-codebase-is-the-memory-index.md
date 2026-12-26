@@ -1,3 +1,9 @@
+<div class="blog-back">
+
+[← All Articles](/blog/)
+
+</div>
+
 # The Codebase Is the Memory Index
 
 <div class="blog-meta">December 26, 2026 · Benchmarking Madeleine v0.5.1 vs. Mem0, claude-mem, MEMORY.md, and Raw SQL</div>
