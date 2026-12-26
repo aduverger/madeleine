@@ -13,6 +13,7 @@ import (
 const (
 	maxEpisodesPerPath  = 5
 	pathSearchMaxHits   = 15
+	historyPageSize     = 20
 	searchEligibleLimit = 0
 )
 
@@ -62,6 +63,56 @@ func (s *Service) ContextForPath(ctx context.Context, request ContextRequest) (F
 	}, nil
 }
 
+func (s *Service) HistoryEpisodes(ctx context.Context, request HistoryRequest) (HistoryResult, error) {
+	rawPath := strings.TrimSpace(request.Path)
+	repoRoot := strings.TrimSpace(request.RepositoryRoot)
+	if request.Offset < 0 || (rawPath == "" && repoRoot == "") {
+		return HistoryResult{}, wrapError("list history", request.Path, ErrInvalidState)
+	}
+
+	repo, normalizedPath, repoLabel, err := s.resolveOptionalPathScope(ctx, "list history", repoRoot, rawPath)
+	if err != nil {
+		return HistoryResult{}, err
+	}
+
+	eligible, _, err := s.eligibleEpisodes(
+		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey, searchEligibleLimit,
+	)
+	if err != nil {
+		return HistoryResult{}, wrapError("list history", normalizedPath, err)
+	}
+
+	total := len(eligible)
+	if request.Offset > 0 && request.Offset >= total {
+		return HistoryResult{}, wrapError("list history", normalizedPath, ErrInvalidState)
+	}
+	if total == 0 {
+		return HistoryResult{
+			RepositoryLabel: repoLabel,
+			Path:            normalizedPath,
+			Episodes:        []EpisodeSummary{},
+			TotalCount:      0,
+		}, nil
+	}
+
+	end := min(request.Offset+historyPageSize, total)
+	var nextOffset *int
+	if end < total {
+		next := end
+		nextOffset = &next
+	}
+	episodes := make([]EpisodeSummary, end-request.Offset)
+	copy(episodes, eligible[request.Offset:end])
+
+	return HistoryResult{
+		RepositoryLabel: repoLabel,
+		Path:            normalizedPath,
+		Episodes:        episodes,
+		NextOffset:      nextOffset,
+		TotalCount:      total,
+	}, nil
+}
+
 func (s *Service) SearchEpisodes(ctx context.Context, request SearchRequest) (SearchResult, error) {
 	query := strings.TrimSpace(request.Query)
 	rawPath := strings.TrimSpace(request.Path)
@@ -70,24 +121,10 @@ func (s *Service) SearchEpisodes(ctx context.Context, request SearchRequest) (Se
 		return SearchResult{}, wrapError("search episodes", request.Path, ErrInvalidState)
 	}
 
-	repo, err := s.resolveRepository(ctx, repoRoot, rawPath)
+	repo, normalizedPath, repoLabel, err := s.resolveOptionalPathScope(ctx, "search episodes", repoRoot, rawPath)
 	if err != nil {
 		return SearchResult{}, err
 	}
-
-	var normalizedPath string
-	if rawPath != "" {
-		normalizedPath, err = repopath.Normalize(repo.worktreeRoot, rawPath)
-		if err != nil {
-			return SearchResult{}, err
-		}
-	}
-
-	labels, err := s.repositoryLabels(ctx, []string{repo.id})
-	if err != nil {
-		return SearchResult{}, wrapError("search episodes", normalizedPath, err)
-	}
-	repoLabel := labels[repo.id]
 
 	eligible, _, err := s.eligibleEpisodes(
 		ctx, repo.id, repo.worktreeRoot, normalizedPath, request.ConversationKey, searchEligibleLimit,
@@ -142,6 +179,28 @@ func (s *Service) SearchEpisodes(ctx context.Context, request SearchRequest) (Se
 		Query:           query,
 		Hits:            hits,
 	}, nil
+}
+
+func (s *Service) resolveOptionalPathScope(
+	ctx context.Context,
+	operation, repoRoot, rawPath string,
+) (resolvedRepository, string, string, error) {
+	repo, err := s.resolveRepository(ctx, repoRoot, rawPath)
+	if err != nil {
+		return resolvedRepository{}, "", "", err
+	}
+	var normalizedPath string
+	if rawPath != "" {
+		normalizedPath, err = repopath.Normalize(repo.worktreeRoot, rawPath)
+		if err != nil {
+			return resolvedRepository{}, "", "", err
+		}
+	}
+	labels, err := s.repositoryLabels(ctx, []string{repo.id})
+	if err != nil {
+		return resolvedRepository{}, "", "", wrapError(operation, normalizedPath, err)
+	}
+	return repo, normalizedPath, labels[repo.id], nil
 }
 
 func (s *Service) eligibleEpisodes(

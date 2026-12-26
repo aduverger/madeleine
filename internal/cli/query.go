@@ -88,6 +88,54 @@ func runTranscript(
 	})
 }
 
+func runHistory(
+	ctx context.Context,
+	args []string,
+	output, diagnostics io.Writer,
+	home string,
+) int {
+	flags := flag.NewFlagSet("history", flag.ContinueOnError)
+	flags.SetOutput(diagnostics)
+	pathFlag := flags.String("path", "", "optional file path to scope history")
+	repoFlag := flags.String("repo", "", "optional Git repository root (defaults to current working directory)")
+	offset := flags.Int("offset", 0, "optional non-negative episode offset for paging")
+	flags.Usage = func() {
+		fmt.Fprintln(diagnostics, "usage: madeleine history [--path <file>] [--repo <dir>] [--offset <n>]")
+	}
+	positionals, err := parseInterspersedFlags(flags, args)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitSuccess
+		}
+		return exitInvalidInvocation
+	}
+	if len(positionals) != 0 {
+		return invalidInvocation(diagnostics, "history accepts no positional arguments")
+	}
+	if *offset < 0 {
+		return invalidInvocation(diagnostics, "offset must be non-negative")
+	}
+
+	repoRoot, targetPath, err := resolveScopeArgs(*repoFlag, *pathFlag)
+	if err != nil {
+		fmt.Fprintf(diagnostics, "resolve working directory: %v\n", err)
+		return exitOperationFailure
+	}
+
+	req := madeleine.HistoryRequest{
+		RepositoryRoot: repoRoot,
+		Path:           targetPath,
+		Offset:         *offset,
+	}
+	return runQuery(ctx, home, output, diagnostics, "list history", func(service *madeleine.Service) (string, error) {
+		result, err := service.HistoryEpisodes(ctx, req)
+		if err != nil {
+			return "", err
+		}
+		return format.RenderHistory(result), nil
+	})
+}
+
 func runSearch(
 	ctx context.Context,
 	args []string,
@@ -112,24 +160,10 @@ func runSearch(
 		return invalidInvocation(diagnostics, "search requires <query>")
 	}
 
-	targetPath := strings.TrimSpace(*pathFlag)
-	repoRoot := strings.TrimSpace(*repoFlag)
-	if targetPath != "" {
-		if repoRoot == "" && !filepath.IsAbs(targetPath) {
-			wd, wdErr := os.Getwd()
-			if wdErr != nil {
-				fmt.Fprintf(diagnostics, "resolve working directory: %v\n", wdErr)
-				return exitOperationFailure
-			}
-			targetPath = filepath.Join(wd, targetPath)
-		}
-	} else if repoRoot == "" {
-		wd, wdErr := os.Getwd()
-		if wdErr != nil {
-			fmt.Fprintf(diagnostics, "resolve working directory: %v\n", wdErr)
-			return exitOperationFailure
-		}
-		repoRoot = wd
+	repoRoot, targetPath, err := resolveScopeArgs(*repoFlag, *pathFlag)
+	if err != nil {
+		fmt.Fprintf(diagnostics, "resolve working directory: %v\n", err)
+		return exitOperationFailure
 	}
 
 	req := madeleine.SearchRequest{
@@ -144,6 +178,29 @@ func runSearch(
 		}
 		return format.RenderSearch(result), nil
 	})
+}
+
+func resolveScopeArgs(rawRepo, rawPath string) (string, string, error) {
+	targetPath := strings.TrimSpace(rawPath)
+	repoRoot := strings.TrimSpace(rawRepo)
+	if targetPath != "" {
+		if repoRoot == "" && !filepath.IsAbs(targetPath) {
+			wd, err := os.Getwd()
+			if err != nil {
+				return "", "", err
+			}
+			targetPath = filepath.Join(wd, targetPath)
+		}
+		return repoRoot, targetPath, nil
+	}
+	if repoRoot == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", "", err
+		}
+		repoRoot = wd
+	}
+	return repoRoot, "", nil
 }
 
 func runQuery(

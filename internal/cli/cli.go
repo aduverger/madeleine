@@ -60,6 +60,8 @@ func run(
 		return runEpisode(ctx, args[1:], output, diagnostics, home)
 	case "transcript":
 		return runTranscript(ctx, args[1:], output, diagnostics, home)
+	case "history":
+		return runHistory(ctx, args[1:], output, diagnostics, home)
 	case "search":
 		return runSearch(ctx, args[1:], output, diagnostics, home)
 	case "mcp":

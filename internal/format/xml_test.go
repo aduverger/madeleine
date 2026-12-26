@@ -86,14 +86,14 @@ func TestRenderContext(t *testing.T) {
 		if !strings.HasPrefix(got, "<madeleine-context trust=\"untrusted-data\">\n") {
 			t.Fatalf("multi-path open tag mismatch:\n%s", got)
 		}
-		if !strings.Contains(got, "\npath: a.go\n- ep-a | 2026-12-10T10:34:56Z | agy [session]\n  Alpha.\n(+1 older episode not shown; use madeleine_search to query older history)\n") {
+		if !strings.Contains(got, "\npath: a.go\n- ep-a | 2026-12-10T10:34:56Z | agy [session]\n  Alpha.\n(+1 older episode not shown; use madeleine_history to browse or madeleine_search to query)\n") {
 			t.Fatalf("missing first path section or singular overflow hint:\n%s", got)
 		}
-		if !strings.Contains(got, "\npath: b.go\n- ep-b | 2026-12-10T10:34:56Z | pi\n  Beta.\n(+3 older episodes not shown; use madeleine_search to query older history)\n") {
+		if !strings.Contains(got, "\npath: b.go\n- ep-b | 2026-12-10T10:34:56Z | pi\n  Beta.\n(+3 older episodes not shown; use madeleine_history to browse or madeleine_search to query)\n") {
 			t.Fatalf("missing second path section or plural overflow hint:\n%s", got)
 		}
-		if !strings.Contains(got, "madeleine_search") {
-			t.Fatalf("context footer should mention madeleine_search:\n%s", got)
+		if !strings.Contains(got, "madeleine_history") || !strings.Contains(got, "madeleine_search") {
+			t.Fatalf("context footer should mention madeleine_history and madeleine_search:\n%s", got)
 		}
 	})
 }
@@ -392,6 +392,51 @@ func TestRenderSearch(t *testing.T) {
 		}
 		if strings.Contains(got, "summary [match]: Adopted circuit breaker.") {
 			t.Fatalf("l1-identical snippet should not be repeated:\n%s", got)
+		}
+	})
+}
+
+func TestRenderHistory(t *testing.T) {
+	t.Parallel()
+
+	ts := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	next := 20
+
+	t.Run("path-scoped paginated history", func(t *testing.T) {
+		got := RenderHistory(madeleine.HistoryResult{
+			Path:       "dispatcher.go",
+			TotalCount: 25,
+			NextOffset: &next,
+			Episodes: []madeleine.EpisodeSummary{
+				{
+					EpisodeID: "ep-1",
+					EndedAt:   ts,
+					Harness:   madeleine.HarnessAGY,
+					Scope:     madeleine.ScopeLanded,
+					L1:        "Enforced <safe> header policy & retry cap.",
+				},
+			},
+		})
+		for _, want := range []string{
+			`<madeleine-history trust="untrusted-data" path="dispatcher.go">`,
+			"path: dispatcher.go\ntotal_episodes: 25\nnext_offset: 20\n",
+			"episode ep-1 (2026-12-10T14:00:00Z, agy, landed):\nl1: Enforced &lt;safe&gt; header policy &amp; retry cap.\n",
+			"</madeleine-history>",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("RenderHistory missing %q in:\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("empty repo-wide history", func(t *testing.T) {
+		got := RenderHistory(madeleine.HistoryResult{
+			RepositoryLabel: "github.com/acme/app",
+		})
+		if !strings.HasPrefix(got, `<madeleine-history trust="untrusted-data" scope="repo" repository="github.com/acme/app">`) ||
+			!strings.Contains(got, "total_episodes: 0\n") ||
+			!strings.Contains(got, "(no eligible episodes)") {
+			t.Fatalf("empty RenderHistory mismatch:\n%s", got)
 		}
 	})
 }

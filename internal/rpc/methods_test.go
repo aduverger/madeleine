@@ -188,6 +188,30 @@ func TestEveryRPCv5Method(t *testing.T) {
 		!strings.Contains(repoSearchOut.Rendered, string(turnRes.EpisodeID)) {
 		t.Fatalf("episode.search (repo-wide summary) = %#v", repoSearchOut)
 	}
+
+	// 11. episode.history (path-scoped and repo-wide chronological listing)
+	histResp := callRPC(t, ctx, home, "episode.history", madeleine.HistoryRequest{
+		RepositoryRoot: repository,
+		Path:           path,
+	})
+	var histOut historyEpisodesResponse
+	decodeResult(t, histResp, &histOut)
+	if histOut.TotalCount != 1 || histOut.Path == "" || histOut.NextOffset != nil ||
+		!strings.Contains(histOut.Rendered, `<madeleine-history trust="untrusted-data"`) ||
+		!strings.Contains(histOut.Rendered, string(turnRes.EpisodeID)) {
+		t.Fatalf("episode.history (path) = %#v", histOut)
+	}
+
+	repoHistResp := callRPC(t, ctx, home, "episode.history", madeleine.HistoryRequest{
+		RepositoryRoot: repository,
+	})
+	var repoHistOut historyEpisodesResponse
+	decodeResult(t, repoHistResp, &repoHistOut)
+	if repoHistOut.TotalCount != 1 || repoHistOut.Path != "" ||
+		!strings.Contains(repoHistOut.Rendered, `scope="repo"`) ||
+		!strings.Contains(repoHistOut.Rendered, string(turnRes.EpisodeID)) {
+		t.Fatalf("episode.history (repo) = %#v", repoHistOut)
+	}
 }
 
 func TestPublishInvalidRawResponseMapsToInvalidState(t *testing.T) {

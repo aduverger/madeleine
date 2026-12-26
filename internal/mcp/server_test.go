@@ -92,6 +92,10 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 			"name":      "madeleine_search",
 			"arguments": map[string]any{"repository_root": repo, "query": "attempt to verify escaping"},
 		}),
+		mustMarshalRPC(t, 8, "tools/call", map[string]any{
+			"name":      "madeleine_history",
+			"arguments": map[string]any{"path": filePath},
+		}),
 	}
 
 	var output bytes.Buffer
@@ -101,8 +105,8 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
-	if len(lines) != 7 {
-		t.Fatalf("got %d responses (notification should produce none), want 7:\n%s", len(lines), output.String())
+	if len(lines) != 8 {
+		t.Fatalf("got %d responses (notification should produce none), want 8:\n%s", len(lines), output.String())
 	}
 
 	// 1. initialize
@@ -126,8 +130,8 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 		} `json:"result"`
 	}
 	mustUnmarshal(t, lines[1], &listResp)
-	if len(listResp.Result.Tools) != 3 {
-		t.Fatalf("tools count = %d, want 3", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 4 {
+		t.Fatalf("tools count = %d, want 4", len(listResp.Result.Tools))
 	}
 
 	// 3. madeleine_episode escaping & untrusted wrapper
@@ -171,6 +175,15 @@ func TestMCPInitializeListAndToolsCall(t *testing.T) {
 		!strings.Contains(repoSearchText, "&lt;/madeleine-episode&gt;") {
 		t.Fatalf("repo-wide search output = %q", repoSearchText)
 	}
+
+	// 8. madeleine_history returns chronological L1 listing with escaped XML.
+	historyText := extractToolText(t, lines[7])
+	if !strings.HasPrefix(historyText, `<madeleine-history trust="untrusted-data" path="service.go">`) ||
+		!strings.Contains(historyText, "total_episodes: 1") ||
+		!strings.Contains(historyText, string(created.Episode.ID)) ||
+		!strings.Contains(historyText, "&lt;xml&gt;") {
+		t.Fatalf("history output = %q", historyText)
+	}
 }
 
 func TestMCPHandlesProtocolAndToolErrorsGracefully(t *testing.T) {
@@ -188,7 +201,8 @@ func TestMCPHandlesProtocolAndToolErrorsGracefully(t *testing.T) {
 		`{"jsonrpc":"2.0","id":1,"method":"unknown/method"}`,
 		mustMarshalRPC(t, 2, "tools/call", map[string]any{"name": "unknown_tool", "arguments": map[string]any{}}),
 		mustMarshalRPC(t, 3, "tools/call", map[string]any{"name": "madeleine_episode", "arguments": map[string]any{"episode_id": "missing"}}),
-		`{"jsonrpc":"2.0","id":4,"method":"ping"}`,
+		mustMarshalRPC(t, 4, "tools/call", map[string]any{"name": "madeleine_history"}),
+		`{"jsonrpc":"2.0","id":5,"method":"ping"}`,
 	}
 
 	var output bytes.Buffer
@@ -198,8 +212,8 @@ func TestMCPHandlesProtocolAndToolErrorsGracefully(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
-	if len(lines) != 5 {
-		t.Fatalf("got %d responses, want 5:\n%s", len(lines), output.String())
+	if len(lines) != 6 {
+		t.Fatalf("got %d responses, want 6:\n%s", len(lines), output.String())
 	}
 	if !strings.Contains(lines[0], `"code":-32700`) {
 		t.Fatalf("parse error response = %s", lines[0])
@@ -213,8 +227,11 @@ func TestMCPHandlesProtocolAndToolErrorsGracefully(t *testing.T) {
 	if !strings.Contains(lines[3], `"isError":true`) {
 		t.Fatalf("missing episode response = %s", lines[3])
 	}
-	if !strings.Contains(lines[4], `"id":4`) {
-		t.Fatalf("server did not stay healthy for subsequent ping: %s", lines[4])
+	if !strings.Contains(lines[4], `"isError":true`) || !strings.Contains(lines[4], "not inside a Git repository") {
+		t.Fatalf("omitted-arguments history response = %s, want workDir non-git error", lines[4])
+	}
+	if !strings.Contains(lines[5], `"id":5`) {
+		t.Fatalf("server did not stay healthy for subsequent ping: %s", lines[5])
 	}
 }
 

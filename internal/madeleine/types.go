@@ -150,6 +150,13 @@ type SearchRequest struct {
 	ConversationKey *ConversationKey `json:"conversation_key,omitempty"`
 }
 
+type HistoryRequest struct {
+	RepositoryRoot  string           `json:"repository_root,omitempty"`
+	Path            string           `json:"path,omitempty"`
+	ConversationKey *ConversationKey `json:"conversation_key,omitempty"`
+	Offset          int              `json:"offset,omitempty"`
+}
+
 type EpisodeFileDetail struct {
 	RepositoryLabel string `json:"repository_label,omitempty"`
 	Path            string `json:"path"`
@@ -226,6 +233,14 @@ type SearchResult struct {
 	Path            string      `json:"path,omitempty"`
 	Query           string      `json:"query"`
 	Hits            []SearchHit `json:"hits"`
+}
+
+type HistoryResult struct {
+	RepositoryLabel string           `json:"repository_label,omitempty"`
+	Path            string           `json:"path,omitempty"`
+	Episodes        []EpisodeSummary `json:"episodes"`
+	NextOffset      *int             `json:"next_offset,omitempty"`
+	TotalCount      int              `json:"total_count"`
 }
 
 type StatusSummary struct {

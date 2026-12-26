@@ -79,6 +79,13 @@ type searchEpisodesResponse struct {
 	Rendered string `json:"rendered"`
 }
 
+type historyEpisodesResponse struct {
+	Path       string `json:"path,omitempty"`
+	NextOffset *int   `json:"next_offset,omitempty"`
+	TotalCount int    `json:"total_count"`
+	Rendered   string `json:"rendered"`
+}
+
 var methodHandlers = map[string]methodHandler{
 	"turn.observe":            observeTurn,
 	"checkpoint.record":       recordCheckpoint,
@@ -89,6 +96,7 @@ var methodHandlers = map[string]methodHandler{
 	"context.for_path":        contextForPath,
 	"episode.get":             getEpisode,
 	"transcript.get":          getTranscript,
+	"episode.history":         historyEpisodes,
 	"episode.search":          searchEpisodes,
 }
 
@@ -229,6 +237,23 @@ func getTranscript(ctx context.Context, service *madeleine.Service, params json.
 		NextOffset: fitted.NextOffset,
 		TotalCount: fitted.TotalCount,
 		Rendered:   rendered,
+	}, nil
+}
+
+func historyEpisodes(ctx context.Context, service *madeleine.Service, params json.RawMessage) (any, error) {
+	var request madeleine.HistoryRequest
+	if err := decodeParams(params, &request); err != nil {
+		return nil, err
+	}
+	result, err := service.HistoryEpisodes(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	return historyEpisodesResponse{
+		Path:       result.Path,
+		NextOffset: result.NextOffset,
+		TotalCount: result.TotalCount,
+		Rendered:   format.RenderHistory(result),
 	}, nil
 }
 

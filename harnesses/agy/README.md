@@ -33,7 +33,7 @@ madeleine status
 - **Commit & rebase observation:** `PreInvocation` and `PostToolUse` snapshot worktree `HEAD`s without interfering with `PreToolUse` permissions. On `Stop`, Madeleine checks `HEAD` deltas, persists new Episodes (~20 ms, zero LLM calls), and tracks `git rebase` / `git commit --amend` without creating duplicates.
 - **Compaction awareness:** Detecting a `CHECKPOINT` entry from `/compact` in `transcript_full.jsonl` saves any uncommitted pre-compaction edits as a Tier 1 Episode, bumps `compaction_epoch`, and clears per-epoch deduplication.
 - **Fast async summarization:** A file-locked, detached one-shot worker (`madeleine summarize --harness agy`) drains pending Episodes using `agy --model gemini-4-hydrogen-low --effort low --output-format json --json-schema ...` with `MADELEINE_SUMMARIZING=1` and cleans up its ephemeral print-mode conversation afterward.
-- **MCP drill-down:** `mcp_config.json` exposes `madeleine_episode`, `madeleine_transcript`, and `madeleine_search` over `madeleine mcp`.
+- **MCP drill-down:** `mcp_config.json` exposes `madeleine_episode`, `madeleine_transcript`, `madeleine_history`, and `madeleine_search` over `madeleine mcp`.
 
 ## Configuration
 
