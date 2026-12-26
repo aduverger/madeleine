@@ -11,10 +11,8 @@ import (
 )
 
 const (
-	baseContextEpisodes     = 5
-	maxContextEpisodes      = 7
-	reservedSalientEpisodes = 4
-	reservedRecentEpisodes  = 3
+	maxContextEpisodes      = 6
+	reservedSalientEpisodes = 3
 	pathSearchMaxHits       = 15
 	historyPageSize         = 20
 )
@@ -73,39 +71,32 @@ func selectContextEpisodes(eligible []EpisodeSummary) []EpisodeSummary {
 		return []EpisodeSummary{}
 	}
 
+	selected := make([]EpisodeSummary, 0, min(len(eligible), maxContextEpisodes))
 	var (
-		salient       []EpisodeSummary
-		recentChanges []EpisodeSummary
-		routine       []EpisodeSummary
+		remainingNonRoutine []EpisodeSummary
+		routine             []EpisodeSummary
 	)
 	for _, ep := range eligible {
 		switch ep.Category {
 		case CategoryIncident, CategoryDecision:
-			salient = append(salient, ep)
+			if len(selected) < reservedSalientEpisodes {
+				selected = append(selected, ep)
+			} else {
+				remainingNonRoutine = append(remainingNonRoutine, ep)
+			}
 		case CategoryRoutine:
 			routine = append(routine, ep)
 		default:
-			recentChanges = append(recentChanges, ep)
+			remainingNonRoutine = append(remainingNonRoutine, ep)
 		}
 	}
 
-	salientTake := min(len(salient), reservedSalientEpisodes)
-	recentTake := min(len(recentChanges), reservedRecentEpisodes)
-
-	selected := make([]EpisodeSummary, 0, min(len(eligible), maxContextEpisodes))
-	selected = append(selected, salient[:salientTake]...)
-	selected = append(selected, recentChanges[:recentTake]...)
-
-	if len(selected) < maxContextEpisodes && salientTake < len(salient) {
-		extra := min(len(salient)-salientTake, maxContextEpisodes-len(selected))
-		selected = append(selected, salient[salientTake:salientTake+extra]...)
+	if len(selected) < maxContextEpisodes && len(remainingNonRoutine) > 0 {
+		extra := min(len(remainingNonRoutine), maxContextEpisodes-len(selected))
+		selected = append(selected, remainingNonRoutine[:extra]...)
 	}
-	if len(selected) < baseContextEpisodes && recentTake < len(recentChanges) {
-		extra := min(len(recentChanges)-recentTake, baseContextEpisodes-len(selected))
-		selected = append(selected, recentChanges[recentTake:recentTake+extra]...)
-	}
-	if len(selected) < baseContextEpisodes && len(routine) > 0 {
-		extra := min(len(routine), baseContextEpisodes-len(selected))
+	if len(selected) < maxContextEpisodes && len(routine) > 0 {
+		extra := min(len(routine), maxContextEpisodes-len(selected))
 		selected = append(selected, routine[:extra]...)
 	}
 

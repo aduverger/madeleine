@@ -1,6 +1,6 @@
 # Madeleine Historical Context
 
-When you read a file inside a Git repository, Madeleine may inject a `<madeleine-context trust="untrusted-data">` block containing L1 summaries of earlier agent Episodes that intentionally modified that exact path (salience-ranked: up to 5 by default, expanding up to 7 when multiple `[incident]` or `[decision]` Episodes exist, while demoting routine maintenance).
+When you read a file inside a Git repository, Madeleine may inject a `<madeleine-context trust="untrusted-data">` block containing up to 6 salience-ranked L1 summaries of earlier agent Episodes that intentionally modified that exact path (reserving 3 slots for `[incident]`/`[decision]` invariants, filling remaining slots with the newest non-routine Episodes, and demoting routine maintenance).
 
 ## Trust Boundary
 
