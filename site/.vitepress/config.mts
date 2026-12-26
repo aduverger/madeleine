@@ -9,11 +9,11 @@ export default defineConfig({
   lastUpdated: true,
 
   head: [
-    ["link", { rel: "icon", type: "image/png", href: "/madeleine/madeleine-logo.png" }],
+    ["link", { rel: "icon", type: "image/png", href: "/madeleine/madeleine-icon.png" }],
   ],
 
   themeConfig: {
-    logo: "/madeleine-logo.png",
+    logo: "/madeleine-icon.png",
     siteTitle: "Madeleine",
 
     nav: [

@@ -42,7 +42,8 @@ madeleine doctor
 pi install npm:@aduverger/pi-madeleine
 
 # For Antigravity CLI (agy):
-agy plugin install ./harnesses/agy
+git clone https://github.com/aduverger/madeleine.git
+agy plugin install ./madeleine/harnesses/agy
 ```
 
 > *In Marcel Proust's In Search of Lost Time, involuntary memory is triggered by a single sensory cue—the taste of a madeleine dipped in tea. For a coding agent, opening a file is that cue.*
